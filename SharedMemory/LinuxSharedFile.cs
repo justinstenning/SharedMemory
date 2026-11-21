@@ -36,11 +36,14 @@ using static SharedMemory.LinuxNativeMethods;
 namespace SharedMemory
 {
     /// <summary>
-    /// A buffer's file in /dev/shm on Linux, which this process holds open, with a shared <c>flock</c>, until it is disposed or finalised.
+    /// A buffer's file on Linux, in /dev/shm or the folder its options name, which this process holds open, with a shared <c>flock</c>, until it is
+    /// disposed or finalised.
     /// </summary>
     /// <remarks>
-    /// <para>The file names come from <see cref="UnixFiles.FileName"/>. Every process that has a buffer open holds a shared lock on its file, so that a file
-    /// nobody holds a lock on is one whose last holder died without closing it. The rules give the same lifetime as a named mapping on Windows:</para>
+    /// <para>The file names come from <see cref="UnixFiles.FileName"/>, in the folder a create or an open is given (<see cref="UnixFiles.Folder"/>), or in
+    /// <see cref="Folder"/> when it is given none; the temporary files go in the same folder, so that <c>link()</c> can publish them. A folder that is given is
+    /// looked at first, each time, following links: the library never makes it. Every process that has a buffer open holds a shared lock on its file, so that a
+    /// file nobody holds a lock on is one whose last holder died without closing it. The rules give the same lifetime as a named mapping on Windows:</para>
     /// <list type="bullet">
     /// <item>Create: a name whose file somebody holds is in use, and nothing is written. Otherwise write the whole file, 0600 and preallocated, under a temporary
     /// name, take the shared lock, and publish it with <c>link()</c>, which fails if the name is taken. A taken name whose file nobody holds is removed and the
@@ -62,6 +65,9 @@ namespace SharedMemory
     /// </remarks>
     internal sealed unsafe class LinuxSharedFile : IDisposable, IClosedAtExit
     {
+        /// <summary>
+        /// The folder of a create or an open that is given none.
+        /// </summary>
         const string Folder = "/dev/shm/";
 
         /// <summary>
@@ -104,7 +110,7 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// The file's path in /dev/shm.
+        /// The file's path.
         /// </summary>
         internal string FilePath
         {
@@ -163,37 +169,41 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates the file for <paramref name="name"/>, <paramref name="size"/> bytes of zeros.
+        /// Creates the file for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, in <paramref name="folder"/>, or /dev/shm for null.
         /// </summary>
-        /// <exception cref="IOException">The name is in use, or /dev/shm has no room for the file.</exception>
+        /// <exception cref="IOException">The name is in use, or the folder has no room for the file.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">A file under the name belongs to another user or is not private to this one.</exception>
         [SupportedOSPlatform("linux")]
-        internal static LinuxSharedFile Create(string name, long size)
+        internal static LinuxSharedFile Create(string name, long size, string folder = null)
         {
-            LinuxSharedFile created = TryCreate(name, size);
+            LinuxSharedFile created = TryCreate(name, size, folder);
             if (created == null)
-                throw new IOException("The shared memory name '" + name + "' is already in use (" + Folder + UnixFiles.FileName(name, GetEffectiveUserId()) + ").");
+                throw new IOException("The shared memory name '" + name + "' is already in use (" + (folder ?? Folder) + UnixFiles.FileName(name, GetEffectiveUserId()) + ").");
             return created;
         }
 
         /// <summary>
-        /// Creates the file for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, or returns null if the name is in use.
+        /// Creates the file for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, in <paramref name="folder"/>, or /dev/shm for null, or
+        /// returns null if the name is in use there.
         /// </summary>
-        /// <exception cref="IOException">/dev/shm has no room for the file.</exception>
+        /// <exception cref="IOException">The folder has no room for the file.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">A file under the name belongs to another user or is not private to this one.</exception>
         [SupportedOSPlatform("linux")]
-        internal static LinuxSharedFile TryCreate(string name, long size)
+        internal static LinuxSharedFile TryCreate(string name, long size, string folder = null)
         {
+            folder = FolderFor(folder, name);
             uint uid = GetEffectiveUserId();
-            string path = Folder + UnixFiles.FileName(name, uid);
+            string path = folder + UnixFiles.FileName(name, uid);
             bool perUser = !UnixFiles.IsGlobal(name);
 
-            // A name in use needs no file of its own, which takes as much of /dev/shm as the buffer: look before writing one.
+            // A name in use needs no file of its own, which takes as much of the folder as the buffer: look before writing one.
             if (IsInUse(path, name, perUser, uid))
                 return null;
 
-            string temporary = Folder + UnixFiles.TemporaryPrefix + UnixFiles.Base32(RandomNumberGenerator.GetBytes(17), 26);
-            SafeFileHandle handle = CreateTemporary(temporary, name, size);
+            string temporary = folder + UnixFiles.TemporaryPrefix + UnixFiles.Base32(RandomNumberGenerator.GetBytes(17), 26);
+            SafeFileHandle handle = CreateTemporary(temporary, name, size, folder);
             try
             {
                 Statx created = Status(handle, temporary);
@@ -257,15 +267,17 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Opens the file another instance created for <paramref name="name"/>.
+        /// Opens the file another instance created for <paramref name="name"/> in <paramref name="folder"/>, or /dev/shm for null.
         /// </summary>
-        /// <exception cref="FileNotFoundException">No buffer exists under the name.</exception>
+        /// <exception cref="FileNotFoundException">No buffer exists under the name there.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The file under the name belongs to another user or is not private to this one.</exception>
         [SupportedOSPlatform("linux")]
-        internal static LinuxSharedFile Open(string name)
+        internal static LinuxSharedFile Open(string name, string folder = null)
         {
+            folder = FolderFor(folder, name);
             uint uid = GetEffectiveUserId();
-            string path = Folder + UnixFiles.FileName(name, uid);
+            string path = folder + UnixFiles.FileName(name, uid);
             bool perUser = !UnixFiles.IsGlobal(name);
 
             for (int attempt = 1; ; attempt++)
@@ -303,14 +315,17 @@ namespace SharedMemory
         /// Opens the file somebody holds under <paramref name="name"/>, or else creates it holding <paramref name="contents"/>, as a named event is created
         /// or opened on Windows. A file nobody holds was left by a process that died holding it: it is removed and the file created afresh, not opened.
         /// </summary>
-        /// <remarks>Only a create writes a temporary file, so opening a file somebody holds needs no room in /dev/shm.</remarks>
-        /// <exception cref="IOException">/dev/shm has no room for a new file.</exception>
+        /// <remarks>The file is in <paramref name="folder"/>, or /dev/shm for null. Only a create writes a temporary file, so opening a file somebody holds
+        /// needs no room in the folder.</remarks>
+        /// <exception cref="IOException">The folder has no room for a new file.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The file under the name belongs to another user or is not private to this one.</exception>
         [SupportedOSPlatform("linux")]
-        internal static LinuxSharedFile CreateOrOpen(string name, byte[] contents)
+        internal static LinuxSharedFile CreateOrOpen(string name, byte[] contents, string folder = null)
         {
+            folder = FolderFor(folder, name);
             uint uid = GetEffectiveUserId();
-            string path = Folder + UnixFiles.FileName(name, uid);
+            string path = folder + UnixFiles.FileName(name, uid);
             bool perUser = !UnixFiles.IsGlobal(name);
             string temporary = null;
             SafeFileHandle created = null;
@@ -352,8 +367,8 @@ namespace SharedMemory
                     // Nothing anybody holds is under the name: publish a new file, written in full first.
                     if (created == null)
                     {
-                        temporary = Folder + UnixFiles.TemporaryPrefix + UnixFiles.Base32(RandomNumberGenerator.GetBytes(17), 26);
-                        created = CreateTemporary(temporary, name, contents.Length);
+                        temporary = folder + UnixFiles.TemporaryPrefix + UnixFiles.Base32(RandomNumberGenerator.GetBytes(17), 26);
+                        created = CreateTemporary(temporary, name, contents.Length, folder);
                         RandomAccess.Write(created, contents, 0);
                         createdStatus = Status(created, temporary);
                     }
@@ -416,11 +431,11 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates the file under <paramref name="temporary"/>: 0600, <paramref name="size"/> bytes allocated so that a full /dev/shm fails here rather than with
-        /// SIGBUS on first touch, and locked shared.
+        /// Creates the file under <paramref name="temporary"/>, in <paramref name="folder"/>: 0600, <paramref name="size"/> bytes allocated so that a full
+        /// folder fails here rather than with SIGBUS on first touch, and locked shared.
         /// </summary>
         [SupportedOSPlatform("linux")]
-        static SafeFileHandle CreateTemporary(string temporary, string name, long size)
+        static SafeFileHandle CreateTemporary(string temporary, string name, long size, string folder)
         {
             FileStream stream;
             try
@@ -439,7 +454,7 @@ namespace SharedMemory
             catch (IOException e)
             {
                 // FileStream has deleted the file. Its message names the temporary file, which means nothing to the caller.
-                throw new IOException("Could not create shared memory '" + name + "' of " + size + " bytes in " + Folder + ": " + e.Message, e);
+                throw new IOException("Could not create shared memory '" + name + "' of " + size + " bytes in " + folder + ": " + e.Message, e);
             }
 
             try
@@ -468,6 +483,35 @@ namespace SharedMemory
                 Unlink(temporary);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// The folder a create or an open uses: <see cref="Folder"/> for null; otherwise <paramref name="folder"/>, once a look at it, following links,
+        /// finds a folder. A missing one is not waited for, and is never made.
+        /// </summary>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The folder cannot be reached by this user.</exception>
+        static string FolderFor(string folder, string name)
+        {
+            if (folder == null)
+                return Folder;
+
+            Statx status;
+            int result;
+            int error;
+            do
+            {
+                result = StatxPath(AT_FDCWD, folder, 0, StatxType, &status);
+                error = result != 0 ? Marshal.GetLastPInvokeError() : 0;
+            }
+            while (error == EINTR);
+            if (error == ENOENT || error == ENOTDIR || (result == 0 && (status.Mask & StatxType) != 0 && (status.Mode & 0xF000) != 0x4000))
+                throw new DirectoryNotFoundException("The folder '" + folder + "' for shared memory '" + name + "' does not exist or is not a folder.");
+            if (result != 0)
+                throw Failure(error, "read the status of the folder", folder);
+            if ((status.Mask & StatxType) == 0)
+                throw new IOException("Could not read the type of " + folder + ".");
+            return folder;
         }
 
         /// <summary>

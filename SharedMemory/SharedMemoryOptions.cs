@@ -163,18 +163,26 @@ namespace SharedMemory
         internal readonly CancellationToken Token;
 #endif
 
+        /// <summary>
+        /// The folder <see cref="SharedMemoryOptions.UnixDirectory"/> names, ending in <c>/</c> (<see cref="UnixFiles.Folder"/>), or
+        /// null for the backends' own.
+        /// </summary>
+        internal readonly string Folder;
+
 #if NET40Plus
-        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token)
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder)
         {
             Mode = mode;
             TimeoutMilliseconds = timeout;
             Token = token;
+            Folder = folder;
         }
 #else
-        private OpenOptions(SharedMemoryOpenMode mode, int? timeout)
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, string folder)
         {
             Mode = mode;
             TimeoutMilliseconds = timeout;
+            Folder = folder;
         }
 #endif
 
@@ -183,6 +191,7 @@ namespace SharedMemory
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The open mode is not defined, or the open timeout is out of range.</exception>
+        /// <exception cref="ArgumentException">The Unix directory is not an absolute path.</exception>
         /// <exception cref="OperationCanceledException">The token is already cancelled.</exception>
         internal static OpenOptions Read(SharedMemoryOptions options)
         {
@@ -208,12 +217,15 @@ namespace SharedMemory
                     timeout = (int)(ticks / TimeSpan.TicksPerMillisecond);
             }
 
+            // Only checked here: the folder itself is looked at by the backend that uses it, each time it makes or opens a file
+            string folder = UnixFiles.Folder(options.UnixDirectory);
+
 #if NET40Plus
             CancellationToken token = options.OpenCancellationToken;
             token.ThrowIfCancellationRequested();
-            return new OpenOptions(mode, timeout, token);
+            return new OpenOptions(mode, timeout, token, folder);
 #else
-            return new OpenOptions(mode, timeout);
+            return new OpenOptions(mode, timeout, folder);
 #endif
         }
 
@@ -221,9 +233,9 @@ namespace SharedMemory
         /// The options of the constructors without options.
         /// </summary>
 #if NET40Plus
-        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None);
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null);
 #else
-        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null);
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, null);
 #endif
     }
 

@@ -378,7 +378,7 @@ namespace SharedMemory
                 else if (IsOwnerOfSharedMemory)
                 {
                     // Create a new shared memory mapping
-                    _mapping = NamedMapping.CreateNew(Name, SharedMemorySize);
+                    _mapping = NamedMapping.CreateNew(Name, SharedMemorySize, options.Folder);
                     CreatedSharedMemory = true;
                 }
                 else
@@ -479,6 +479,15 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The folder of the instance's files on Linux, from <see cref="SharedMemoryOptions.UnixDirectory"/>, ending in <c>/</c>, or null for
+        /// /dev/shm: for a subclass in this library, whose events go in the same folder as its buffer. Set once the base constructor has run.
+        /// </summary>
+        internal string UnixFolder
+        {
+            get { return (_openOptions ?? OpenOptions.Defaults).Folder; }
+        }
+
+        /// <summary>
         /// The waits of the <see cref="Open"/> that is running, for a subclass in this library that waits for its owner in
         /// <see cref="DoOpen"/>; outside Open, those of an open without a timeout.
         /// </summary>
@@ -500,7 +509,7 @@ namespace SharedMemory
             for (int pause = 1; ; pause = Math.Min(pause * 2, 16))
             {
                 wait.ThrowIfCancelled();
-                NamedMapping created = NamedMapping.TryCreateNew(Name, SharedMemorySize);
+                NamedMapping created = NamedMapping.TryCreateNew(Name, SharedMemorySize, UnixFolder);
                 if (created != null)
                 {
                     CreatedSharedMemory = true;
@@ -512,7 +521,7 @@ namespace SharedMemory
                     inUse(Name);
                 try
                 {
-                    return NamedMapping.OpenExisting(Name);
+                    return NamedMapping.OpenExisting(Name, UnixFolder);
                 }
                 catch (System.IO.FileNotFoundException notFound)
                 {
@@ -537,7 +546,7 @@ namespace SharedMemory
                 wait.ThrowIfCancelled();
                 try
                 {
-                    return NamedMapping.OpenExisting(Name);
+                    return NamedMapping.OpenExisting(Name, UnixFolder);
                 }
                 catch (System.IO.FileNotFoundException notFound)
                 {
@@ -965,12 +974,21 @@ namespace SharedMemory
             if (name == String.Empty || name == null)
                 throw new ArgumentException("Cannot be String.Empty or null", "name");
 
+            return TryGetInfoIn(name, null, out info);
+        }
+
+        /// <summary>
+        /// Both overloads of TryGetInfo once their arguments are checked: the buffer named <paramref name="name"/> in
+        /// <paramref name="folder"/>, null for the backend's own.
+        /// </summary>
+        private static bool TryGetInfoIn(string name, string folder, out SharedBufferInfo info)
+        {
             info = null;
             NamedMapping mapping;
             try
             {
                 // As an opener opens it: on Linux and macOS an abandoned buffer is removed here
-                mapping = NamedMapping.OpenExisting(name);
+                mapping = NamedMapping.OpenExisting(name, folder);
             }
             catch (System.IO.FileNotFoundException)
             {
@@ -1027,7 +1045,13 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">The buffer's name could not be opened for another reason.</exception>
         public static bool TryGetInfo(string name, SharedMemoryOptions options, out SharedBufferInfo info)
         {
-            throw new NotImplementedException();
+            if (name == String.Empty || name == null)
+                throw new ArgumentException("Cannot be String.Empty or null", "name");
+            if (options == null)
+                throw new ArgumentNullException("options");
+
+            // UnixDirectory alone, read once: TryGetInfo never waits, so the open mode, the timeout and the token play no part
+            return TryGetInfoIn(name, UnixFiles.Folder(options.UnixDirectory), out info);
         }
 
         /// <summary>

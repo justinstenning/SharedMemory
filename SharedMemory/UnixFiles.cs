@@ -84,7 +84,12 @@ namespace SharedMemory
         /// named is <c>options</c>, the argument that carried the value.</exception>
         internal static string Folder(string directory)
         {
-            throw new NotImplementedException();
+            if (directory == null)
+                return null;
+            if (directory.Length == 0 || directory[0] != '/' || directory.IndexOf('\0') >= 0)
+                throw new ArgumentException("UnixDirectory must be an absolute path, one that starts with / and holds no NUL character, not \""
+                    + directory.Replace("\0", "\\0") + "\".", "options");
+            return directory[directory.Length - 1] == '/' ? directory : directory + "/";
         }
 
         /// <summary>

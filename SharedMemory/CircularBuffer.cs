@@ -447,10 +447,10 @@ namespace SharedMemory
         /// <returns>True if the events and nodes were initialised successfully.</returns>
         protected override bool DoOpen()
         {
-            // Create signal events
-            _dataExists = NamedEvent.CreateOrOpen(Name + "_evt_dataexists", false, EventResetMode.AutoReset);
+            // Create signal events, in the buffer's folder
+            _dataExists = NamedEvent.CreateOrOpen(Name + "_evt_dataexists", false, EventResetMode.AutoReset, UnixFolder);
             _dataExistsHandle = _dataExists.WaitHandle;
-            _nodeAvailable = NamedEvent.CreateOrOpen(Name + "_evt_nodeavail", false, EventResetMode.AutoReset);
+            _nodeAvailable = NamedEvent.CreateOrOpen(Name + "_evt_nodeavail", false, EventResetMode.AutoReset, UnixFolder);
             _nodeAvailableHandle = _nodeAvailable.WaitHandle;
 
             if (IsOwnerOfSharedMemory)

@@ -60,12 +60,16 @@ namespace SharedMemory
         /// <summary>
         /// Creates shared memory of <paramref name="size"/> bytes under <paramref name="name"/>.
         /// </summary>
+        /// <param name="name">The name.</param>
+        /// <param name="size">The size in bytes.</param>
+        /// <param name="folder">The folder that holds the memory's file on Linux, ending in <c>/</c>, or null for /dev/shm
+        /// (<see cref="OpenOptions.Folder"/>). Windows ignores it.</param>
         /// <exception cref="System.IO.IOException">The name is already in use.</exception>
-        internal static NamedMapping CreateNew(string name, long size)
+        internal static NamedMapping CreateNew(string name, long size, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
-                return Map(LinuxSharedFile.Create(name, size), size);
+                return Map(LinuxSharedFile.Create(name, size, folder), size);
             if (MacSharedObject.IsSupported)
                 return Map(MacSharedObject.Create(name, size));
             if (!OperatingSystem.IsWindows())
@@ -80,13 +84,14 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name.</param>
         /// <param name="size">The size in bytes.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
         /// <exception cref="System.IO.IOException">The create failed other than for a name in use.</exception>
-        internal static NamedMapping TryCreateNew(string name, long size)
+        internal static NamedMapping TryCreateNew(string name, long size, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
             {
-                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(name, size);
+                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(name, size, folder);
                 return linuxFile == null ? null : Map(linuxFile, size);
             }
             if (MacSharedObject.IsSupported)
@@ -136,12 +141,14 @@ namespace SharedMemory
         /// <summary>
         /// Opens the shared memory another instance created under <paramref name="name"/>.
         /// </summary>
+        /// <param name="name">The name.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
         /// <exception cref="System.IO.FileNotFoundException">Nothing exists under the name.</exception>
-        internal static NamedMapping OpenExisting(string name)
+        internal static NamedMapping OpenExisting(string name, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
-                return Map(LinuxSharedFile.Open(name), 0);
+                return Map(LinuxSharedFile.Open(name, folder), 0);
             if (MacSharedObject.IsSupported)
                 return Map(MacSharedObject.Open(name));
             if (!OperatingSystem.IsWindows())

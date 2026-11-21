@@ -112,10 +112,11 @@ namespace SharedMemory
         protected BufferWithLocks(string name, long bufferSize, bool ownsSharedMemory, SharedMemoryOptions options)
             : base(name, bufferSize, ownsSharedMemory, options)
         {
-            _writeEvent = NamedEvent.CreateOrOpen(Name + "_evt_write", true, EventResetMode.ManualReset);
+            // In the buffer's folder, which the base constructor read from the options
+            _writeEvent = NamedEvent.CreateOrOpen(Name + "_evt_write", true, EventResetMode.ManualReset, UnixFolder);
             try
             {
-                _readEvent = NamedEvent.CreateOrOpen(Name + "_evt_read", true, EventResetMode.ManualReset);
+                _readEvent = NamedEvent.CreateOrOpen(Name + "_evt_read", true, EventResetMode.ManualReset, UnixFolder);
             }
             catch
             {
