@@ -438,5 +438,23 @@ namespace SharedMemoryTests
             Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm") + UnixFiles.FileName(name, Uid), "/srv/shm");
             Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm/") + UnixFiles.FileName(name, Uid), "/srv/shm/");
         }
+
+        /// <summary>
+        /// The specification's samples of macOS lock files under a directory, uid 502, the directory given as /opt/app/shm/ and
+        /// as /opt/app/shm: a buffer, a Global\ one, an event and an RpcBuffer's election file. The directory replaces /var/tmp/
+        /// as the root of the lock folders and nothing else changes; no directory keeps /var/tmp/.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TEST", "/opt/app/shm/.SharedMemory-uid502/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("Local\\TEST", "/opt/app/shm/.SharedMemory-uid502/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("Global\\TEST", "/opt/app/shm/.SharedMemory-global/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("TEST_evt_dataexists", "/opt/app/shm/.SharedMemory-uid502/TEST_evt_dataexists~SFP4VEMNC5AD2MPUBLL6FURVDV")]
+        [DataRow("TESTSharedMemory_OwnerMutex", "/opt/app/shm/.SharedMemory-uid502/TESTSharedMemory_OwnerMutex~VJ33EFFCK7FMRAC3V7PKAIYOC2")]
+        public void Directory_MacSpecificationSamples(string name, string expected)
+        {
+            Assert.AreEqual(expected, UnixFiles.LockFolder(name, MacUid, UnixFiles.Folder("/opt/app/shm/")) + UnixFiles.LockFileName(name), "/opt/app/shm/");
+            Assert.AreEqual(expected, UnixFiles.LockFolder(name, MacUid, UnixFiles.Folder("/opt/app/shm")) + UnixFiles.LockFileName(name), "/opt/app/shm");
+            Assert.AreEqual("/var/tmp/" + expected.Substring("/opt/app/shm/".Length), UnixFiles.LockFolder(name, MacUid, null) + UnixFiles.LockFileName(name), "no directory");
+        }
     }
 }

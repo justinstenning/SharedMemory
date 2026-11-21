@@ -139,7 +139,7 @@ namespace SharedMemory
         /// The folder of the macOS lock file for <paramref name="name"/> in a process whose effective user ID is <paramref name="uid"/>, with its
         /// trailing slash: <c>/var/tmp/.SharedMemory-global/</c> for <c>Global\X</c>, and <c>/var/tmp/.SharedMemory-uid{uid}/</c> for <c>Local\X</c> or <c>X</c>.
         /// </summary>
-        internal static string LockFolder(string name, uint uid)
+        internal static string LockFolder(string name, uint uid, string root = null)
         {
             return LockRoot + (IsGlobal(name) ? ".SharedMemory-global/" : ".SharedMemory-uid" + uid.ToString(CultureInfo.InvariantCulture) + "/");
         }
