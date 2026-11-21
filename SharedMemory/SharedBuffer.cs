@@ -1288,6 +1288,19 @@ namespace SharedMemory
             FastStructure.WriteArray<T>((IntPtr)(BufferStartPtr + bufferPosition), source, index, count);
         }
 
+#if SPANS
+        /// <summary>
+        /// <see cref="WriteArrayLeased{T}(T[], int, int, long)"/> for a span: its elements, in the layout shared memory gives
+        /// <typeparamref name="T"/>, for a caller that already holds a lease on the mapping (<see cref="Enter"/>).
+        /// </summary>
+        internal void WriteSpanLeased<T>(ReadOnlySpan<T> source, long bufferPosition)
+            where T : struct
+        {
+            CheckRange(bufferPosition, (long)source.Length * FastStructure<T>.Size, "bufferPosition");
+            FastStructure<T>.CopySpanToMemory(source, BufferStartPtr + bufferPosition);
+        }
+#endif
+
         /// <summary>
         /// Writes <paramref name="length"/> bytes from the <paramref name="source"/> into the shared memory buffer.
         /// </summary>
@@ -1431,6 +1444,19 @@ namespace SharedMemory
             CheckRange(bufferPosition, ArrayLength(destination, index, count), "bufferPosition");
             FastStructure.ReadArray<T>(destination, (IntPtr)(BufferStartPtr + bufferPosition), index, count);
         }
+
+#if SPANS
+        /// <summary>
+        /// <see cref="ReadArrayLeased{T}(T[], int, int, long)"/> for a span: as many elements as it holds, from the layout shared
+        /// memory gives <typeparamref name="T"/>, for a caller that already holds a lease on the mapping (<see cref="Enter"/>).
+        /// </summary>
+        internal void ReadSpanLeased<T>(Span<T> destination, long bufferPosition)
+            where T : struct
+        {
+            CheckRange(bufferPosition, (long)destination.Length * FastStructure<T>.Size, "bufferPosition");
+            FastStructure<T>.CopySpanFromMemory(BufferStartPtr + bufferPosition, destination);
+        }
+#endif
 
         /// <summary>
         /// Reads <paramref name="length"/> bytes into the memory location <paramref name="destination"/> from the buffer region of the shared memory.

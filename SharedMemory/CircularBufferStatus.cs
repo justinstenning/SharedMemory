@@ -50,7 +50,8 @@ namespace SharedMemory
 
         /// <summary>
         /// A read only: the next item is bigger than the destination. Nothing was copied, the item is still in the buffer for the
-        /// next read, and the call's length gives the item's size.
+        /// next read, and the call's length gives the item's size. With more than one reader there is one race in which the call
+        /// took the item instead, copied what fits and lost the rest, as the TryRead calls' remarks say.
         /// </summary>
         TooSmall = 3,
     }
