@@ -51,12 +51,13 @@ Usage: https://github.com/justinstenning/SharedMemory</Description>
     <InternalsVisibleTo Include="SharedMemory.Tests" />
   </ItemGroup>
 
+  <!-- SPANS: the builds with the span overloads, netstandard2.1 and net10.0 -->
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net10.0'">
-    <DefineConstants>NETCORE;NET40Plus</DefineConstants>
+    <DefineConstants>NETCORE;NET40Plus;SPANS</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'netstandard2.1'">
-    <DefineConstants>NETCORE;NETCORE3_0;NET40Plus</DefineConstants>
+    <DefineConstants>NETCORE;NETCORE3_0;NET40Plus;SPANS</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'netstandard2.0'">

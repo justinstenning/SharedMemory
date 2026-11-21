@@ -179,6 +179,12 @@ namespace SharedMemory
         // The node count and node size the constructor asked for, which create-or-open checks against the ring already there
         private readonly int _requestedNodeCount;
         private readonly int _requestedNodeBufferSize;
+
+        /// <summary>
+        /// For tests: called with the buffer's name by a TryRead that has looked at the next item and found that it fits, just
+        /// before it takes the item. Null outside tests.
+        /// </summary>
+        internal static Action<string> TryReadLookedAtAnItem;
         
         #endregion
 
@@ -1112,6 +1118,211 @@ namespace SharedMemory
                 throw new ArgumentOutOfRangeException("startIndex", startIndex, "The start index must be from 0 to the array's length, " + array.Length + ".");
         }
 
+#if NET40Plus
+        /// <summary>
+        /// Writes all of <paramref name="source"/> to the next free node, as one item.
+        /// </summary>
+        /// <typeparam name="T">The element type. A byte array is written as <c>TryWrite&lt;byte&gt;</c>, which C# infers.</typeparam>
+        /// <param name="source">The elements to write. An empty array writes an empty item, which readers skip.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited. Nothing is written unless the call returns
+        /// <see cref="CircularBufferStatus.Ok"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="source"/>'s elements, at <c>FastStructure.SizeOf&lt;T&gt;()</c>
+        /// bytes each, do not fit in one node: they hold more than <see cref="NodeBufferSize"/> bytes.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>, which takes an
+        /// <see cref="int"/> timeout and no token; <see cref="Write{T}(T[], int, int)"/> writes through the override.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>The arguments are checked first, then the token, before anything waits. A cancel is seen within one slice of
+        /// the wait: 10 ms, or a tick of the system timer where that is longer (about 15.6 ms on Windows by default). Once the call
+        /// has a node, it writes the item and returns <see cref="CircularBufferStatus.Ok"/>, whatever the token does meanwhile.
+        /// After the owner has shut down, a write that finds a free node still writes, as <see cref="Write{T}(T[], int, int)"/>
+        /// does.</remarks>
+        public CircularBufferStatus TryWrite<T>(T[] source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Writes all of the elements in <paramref name="source"/> to the next free node, as one item.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="source">The elements to write: <see cref="ArraySegment{T}.Count"/> of them, from
+        /// <see cref="ArraySegment{T}.Offset"/> on. An empty segment writes an empty item, which readers skip.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/>'s array is null, as in a default segment.</exception>
+        /// <exception cref="ArgumentException">The segment's elements do not fit in one node.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite<T>(ArraySegment<T> source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Writes the structure <paramref name="source"/> to the next free node, as one item of <c>FastStructure.SizeOf&lt;T&gt;()</c>
+        /// bytes.
+        /// </summary>
+        /// <typeparam name="T">The structure type.</typeparam>
+        /// <param name="source">The structure to write.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite<T>(ref T source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Writes <paramref name="length"/> bytes from <paramref name="source"/> to the next free node, as one item.
+        /// </summary>
+        /// <param name="source">Where the bytes to write start.</param>
+        /// <param name="length">How many bytes to write, from 0 to <see cref="NodeBufferSize"/>. 0 writes an empty item, which
+        /// readers skip.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentException"><paramref name="length"/> is over <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative, or <paramref name="timeout"/> is
+        /// out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite(IntPtr source, int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reserves the next free node and calls <paramref name="writeFunc"/> to write the item into it.
+        /// </summary>
+        /// <param name="writeFunc">Writes the item: it gets the node's buffer and its size, <see cref="NodeBufferSize"/>, and
+        /// returns how many bytes it wrote.</param>
+        /// <param name="length">The item's size in bytes: what <paramref name="writeFunc"/> returned, held to 0 to
+        /// <see cref="NodeBufferSize"/>. 0 unless the call returns <see cref="CircularBufferStatus.Ok"/>.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node. It is not looked at while
+        /// <paramref name="writeFunc"/> runs.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited. <paramref name="writeFunc"/> runs only for
+        /// <see cref="CircularBufferStatus.Ok"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writeFunc"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>The pointer stays valid until <paramref name="writeFunc"/> returns, even if the buffer is closed meanwhile. If
+        /// <paramref name="writeFunc"/> throws, the node is posted empty, which readers skip, and the exception reaches the
+        /// caller. Otherwise as <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite(Func<IntPtr, int, int> writeFunc, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+#if SPANS
+        /// <summary>
+        /// Writes all of <paramref name="source"/> to the next free node, as one item.
+        /// </summary>
+        /// <param name="source">The bytes to write. An empty span writes an empty item, which readers skip.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentException"><paramref name="source"/> is longer than <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>. A <see cref="Span{T}"/> of bytes converts to
+        /// this call's parameter; a byte array is written by <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite(ReadOnlySpan<byte> source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Writes all of <paramref name="source"/> to the next free node, as one item.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="source">The elements to write, in the layout shared memory gives <typeparamref name="T"/> in every
+        /// process. An empty span writes an empty item, which readers skip.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentException"><paramref name="source"/>'s elements, at <c>FastStructure.SizeOf&lt;T&gt;()</c>
+        /// bytes each, do not fit in one node.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was written.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryWrite<T>(ReadOnlySpan<T> source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+#endif
+#endif
+
         #endregion
 
         #region Node Reading
@@ -1508,6 +1719,244 @@ namespace SharedMemory
                 Exit();
             }
         }
+
+#if NET40Plus
+        /// <summary>
+        /// Reads the next item into <paramref name="destination"/>, from index 0, if its whole elements fit there.
+        /// </summary>
+        /// <typeparam name="T">The element type. A byte array is read as <c>TryRead&lt;byte&gt;</c>, which C# infers.</typeparam>
+        /// <param name="destination">Where to copy the item's whole elements. An item's bytes past its last whole element of
+        /// <c>FastStructure.SizeOf&lt;T&gt;()</c> bytes are not copied.</param>
+        /// <param name="length">For <see cref="CircularBufferStatus.Ok"/>, the elements copied; for
+        /// <see cref="CircularBufferStatus.TooSmall"/>, the item's whole elements, the length a destination needs; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if its whole elements are more than <paramref name="destination"/> holds:
+        /// nothing is copied and the item stays in the buffer for the next read, by this reader or another;
+        /// <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="destination"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>, which takes an
+        /// <see cref="int"/> timeout and no token, and takes an item before it could be looked at;
+        /// <see cref="Read{T}(T[], int, int)"/> reads through the override.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The arguments are checked first, then the token, before anything waits. A cancel is seen within one slice of the
+        /// wait: 10 ms, or a tick of the system timer where that is longer (about 15.6 ms on Windows by default). Once the call has
+        /// taken an item, it reads it, whatever the token does meanwhile. A read skips empty items, as
+        /// <see cref="Read{T}(T[], int, int)"/> does. A destination of length 0 gets <see cref="CircularBufferStatus.TooSmall"/>
+        /// and the next item's length, unless the item holds no whole element.</para>
+        /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which a buffer with one
+        /// reader never meets: with more than one reader, a call that has looked at the next item and is paused before it takes it,
+        /// while the other readers and the writers go all the way round the buffer, takes the item that is then in that node. If
+        /// that item does not fit, the call copies the elements that do, returns <see cref="CircularBufferStatus.TooSmall"/> with
+        /// the item's length, and the rest of the item is lost, as with <see cref="Read{T}(T[], int, int)"/>.</para>
+        /// </remarks>
+        public CircularBufferStatus TryRead<T>(T[] destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reads the next item into <paramref name="destination"/> if its whole elements fit there.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="destination">Where to copy the item's whole elements: up to <see cref="ArraySegment{T}.Count"/> of them,
+        /// from <see cref="ArraySegment{T}.Offset"/> on.</param>
+        /// <param name="length">For <see cref="CircularBufferStatus.Ok"/>, the elements copied; for
+        /// <see cref="CircularBufferStatus.TooSmall"/>, the item's whole elements, the count a destination needs; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if its whole elements are more than the segment holds: nothing is copied
+        /// and the item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="destination"/>'s array is null, as in a default segment.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included.</remarks>
+        public CircularBufferStatus TryRead<T>(ArraySegment<T> destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reads the next item into the structure <paramref name="destination"/>, if the item is no bigger than it.
+        /// </summary>
+        /// <typeparam name="T">The structure type.</typeparam>
+        /// <param name="destination">The structure read: <c>FastStructure.SizeOf&lt;T&gt;()</c> bytes from the item's node, as
+        /// <see cref="Read{T}(out T, int)"/> reads them, also for an item shorter than <typeparamref name="T"/>. The default
+        /// unless the call returns <see cref="CircularBufferStatus.Ok"/>.</param>
+        /// <param name="length">The item's size in bytes, for <see cref="CircularBufferStatus.Ok"/> and
+        /// <see cref="CircularBufferStatus.TooSmall"/>; otherwise 0. A length below <c>FastStructure.SizeOf&lt;T&gt;()</c> tells
+        /// that the item was shorter than the structure.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if the item is bigger than <typeparamref name="T"/>: nothing is read and the
+        /// item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>. In the one race in which a
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost, <paramref name="destination"/> holds the item's first bytes.</remarks>
+        public CircularBufferStatus TryRead<T>(out T destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reads the next item into <paramref name="destination"/> if it fits in <paramref name="capacity"/> bytes.
+        /// </summary>
+        /// <param name="destination">Where to copy the item.</param>
+        /// <param name="capacity">How many bytes <paramref name="destination"/> holds.</param>
+        /// <param name="length">The item's size in bytes, for <see cref="CircularBufferStatus.Ok"/> and
+        /// <see cref="CircularBufferStatus.TooSmall"/>; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if the item holds more than <paramref name="capacity"/> bytes: nothing is
+        /// copied and the item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the
+        /// timeout; <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or
+        /// this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative, or <paramref name="timeout"/>
+        /// is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included. A capacity of 0 gets
+        /// <see cref="CircularBufferStatus.TooSmall"/> and the next item's size.</remarks>
+        public CircularBufferStatus TryRead(IntPtr destination, int capacity, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Takes the next item and calls <paramref name="readFunc"/> to read it from its node.
+        /// </summary>
+        /// <param name="readFunc">Reads the item: it gets the node's buffer and the item's size in bytes, and returns how many
+        /// bytes it read.</param>
+        /// <param name="length">What <paramref name="readFunc"/> returned, for <see cref="CircularBufferStatus.Ok"/>; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item. It is not looked at while <paramref name="readFunc"/>
+        /// runs.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once <paramref name="readFunc"/> has read the item, which is then gone
+        /// from the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited. Never <see cref="CircularBufferStatus.TooSmall"/>:
+        /// <paramref name="readFunc"/> gets every item.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="readFunc"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>The pointer stays valid until <paramref name="readFunc"/> returns, even if the buffer is closed meanwhile.
+        /// If <paramref name="readFunc"/> throws, the item is gone, its node is returned for writing, and the exception reaches
+        /// the caller. Otherwise as <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryRead(Func<IntPtr, int, int> readFunc, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+#if SPANS
+        /// <summary>
+        /// Reads the next item into <paramref name="destination"/> if it fits there.
+        /// </summary>
+        /// <param name="destination">Where to copy the item.</param>
+        /// <param name="length">The item's size in bytes, for <see cref="CircularBufferStatus.Ok"/> and
+        /// <see cref="CircularBufferStatus.TooSmall"/>; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if the item is longer than <paramref name="destination"/>: nothing is
+        /// copied and the item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the
+        /// timeout; <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or
+        /// this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included. A <c>stackalloc</c> of bytes converts to this call's
+        /// parameter; a byte array is read by <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>.</remarks>
+        public CircularBufferStatus TryRead(Span<byte> destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reads the next item into <paramref name="destination"/> if its whole elements fit there.
+        /// </summary>
+        /// <typeparam name="T">The element type.</typeparam>
+        /// <param name="destination">Where to copy the item's whole elements, in the layout shared memory gives
+        /// <typeparamref name="T"/> in every process.</param>
+        /// <param name="length">For <see cref="CircularBufferStatus.Ok"/>, the elements copied; for
+        /// <see cref="CircularBufferStatus.TooSmall"/>, the item's whole elements, the length a destination needs; otherwise 0.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is read and gone from the buffer;
+        /// <see cref="CircularBufferStatus.TooSmall"/> if its whole elements are more than <paramref name="destination"/> holds:
+        /// nothing is copied and the item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read
+        /// by the timeout; <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer
+        /// down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was read, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included.</remarks>
+        public CircularBufferStatus TryRead<T>(Span<T> destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+            where T : struct
+        {
+            throw new NotImplementedException();
+        }
+#endif
+#endif
 
         #endregion
     }

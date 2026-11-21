@@ -26,6 +26,11 @@ namespace SharedMemoryTests.Peer
     ///                              bytes written
     /// read {count} [{timeout ms}]  at offset 0 (an array's first elements, whole ints), or one circular node; replies with the
     ///                              bytes as hex
+    /// trywrite {hex} [{timeout ms}] CircularBuffer.TryWrite of the bytes, timeout 1000 by default; replies with the status.
+    ///                              Not against the .NET Framework 3.5 build, which has no TryWrite
+    /// tryread {capacity} [{timeout ms}]
+    ///                              CircularBuffer.TryRead into a byte array of that capacity, timeout 1000 by default; replies
+    ///                              with the status, the length, and the bytes read as hex. Not against the .NET Framework 3.5 build
     /// lock read|write              BufferWithLocks.AcquireReadLock or AcquireWriteLock
     /// unlock read|write            BufferWithLocks.ReleaseReadLock or ReleaseWriteLock
     /// shuttingdown                 replies True or False
@@ -95,6 +100,12 @@ namespace SharedMemoryTests.Peer
                     return Write(PeerProtocol.FromHex(args.Length > 1 ? args[1] : "")).ToString(CultureInfo.InvariantCulture);
                 case "read":
                     return PeerProtocol.ToHex(Read(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000));
+#if !LIBRARY_NET35
+                case "trywrite":
+                    return TryWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
+                case "tryread":
+                    return TryRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
+#endif
                 case "lock":
                     if (!(args[1] == "read" ? Locks().AcquireReadLock(5000) : Locks().AcquireWriteLock(5000)))
                         throw new TimeoutException("The lock was not acquired within 5 s.");
@@ -214,6 +225,33 @@ namespace SharedMemoryTests.Peer
                 data = ((EventFreeBuffer)held).ReadBytes(count);
             return data;
         }
+
+#if !LIBRARY_NET35
+        static string TryWrite(byte[] data, int timeout)
+        {
+            return Ring().TryWrite(data, TimeSpan.FromMilliseconds(timeout)).ToString();
+        }
+
+        static string TryRead(int capacity, int timeout)
+        {
+            var data = new byte[capacity];
+            int length;
+            CircularBufferStatus status = Ring().TryRead(data, out length, TimeSpan.FromMilliseconds(timeout));
+            if (status == CircularBufferStatus.Ok)
+                Array.Resize(ref data, length);
+            else
+                data = new byte[0];
+            return status + " " + length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
+        }
+
+        static CircularBuffer Ring()
+        {
+            var ring = Held() as CircularBuffer;
+            if (ring == null)
+                throw new InvalidOperationException("The buffer is not a circular buffer.");
+            return ring;
+        }
+#endif
 
         static BufferWithLocks Locks()
         {
