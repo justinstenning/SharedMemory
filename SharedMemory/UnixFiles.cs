@@ -77,6 +77,17 @@ namespace SharedMemory
         const string Base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
         /// <summary>
+        /// The folder a <see cref="SharedMemoryOptions.UnixDirectory"/> value names, checked: null for null, otherwise the value with
+        /// one <c>/</c> added when it does not end with one.
+        /// </summary>
+        /// <exception cref="ArgumentException">The value is empty, does not start with <c>/</c>, or holds a NUL character. The parameter
+        /// named is <c>options</c>, the argument that carried the value.</exception>
+        internal static string Folder(string directory)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
         /// Whether <paramref name="name"/> is machine-wide: it starts with <c>Global\</c>, case-sensitively, as .NET's named mutexes read it.
         /// Every other name, <c>Local\</c> ones included, belongs to the effective user.
         /// </summary>

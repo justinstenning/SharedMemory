@@ -377,5 +377,66 @@ namespace SharedMemoryTests
             Assert.AreEqual("/var/tmp/.SharedMemory-uid502/" + new string('k', 200) + "~D2IPKYW2BKLJKUWLIESPIIQ2TU",
                 UnixFiles.LockFolder(election, MacUid) + UnixFiles.LockFileName(election));
         }
+
+        /// <summary>
+        /// The folder a UnixDirectory value names is the value as given, with one / added when it does not end with one.
+        /// </summary>
+        [TestMethod]
+        [DataRow("/srv/shm", "/srv/shm/")]
+        [DataRow("/srv/shm/", "/srv/shm/")]
+        [DataRow("/", "/")]
+        [DataRow("/dev/shm", "/dev/shm/")]
+        [DataRow("//srv//shm", "//srv//shm/")]
+        [DataRow("/srv/shm//", "/srv/shm//")]
+        [DataRow("/srv/../shm", "/srv/../shm/")]
+        [DataRow("/srv/a b", "/srv/a b/")]
+        public void Directory_Folder_TheValueWithOneSlash(string directory, string folder)
+        {
+            Assert.AreEqual(folder, UnixFiles.Folder(directory));
+        }
+
+        /// <summary>
+        /// No UnixDirectory, no folder: the backends' own.
+        /// </summary>
+        [TestMethod]
+        public void Directory_Null_NoFolder()
+        {
+            Assert.IsNull(UnixFiles.Folder(null));
+        }
+
+        /// <summary>
+        /// A value that is not an absolute path is refused with ArgumentException naming options, the argument that carries it:
+        /// empty, relative, a Windows path, a space before the /, or one holding a NUL character.
+        /// </summary>
+        [TestMethod]
+        [DataRow("empty")]
+        [DataRow("shm")]
+        [DataRow("./shm")]
+        [DataRow("~/shm")]
+        [DataRow("C:\\shm")]
+        [DataRow(" /srv/shm")]
+        [DataRow("NUL")]
+        public void Directory_NotAnAbsolutePath_Refused(string row)
+        {
+            var e = Assert.ThrowsExactly<ArgumentException>(() => UnixFiles.Folder(UnixDirectoryTests.Malformed(row)));
+            Assert.AreEqual("options", e.ParamName);
+            StringAssert.Contains(e.Message, "UnixDirectory must be an absolute path");
+        }
+
+        /// <summary>
+        /// The specification's samples of Linux paths in a directory, uid 1000, the directory given as /srv/shm and as /srv/shm/:
+        /// a buffer, a Global\ one, an event and an RpcBuffer's election file. The names are today's; only the folder changes.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TEST", "/srv/shm/SharedMemory.u1000.TEST")]
+        [DataRow("Local\\TEST", "/srv/shm/SharedMemory.u1000.TEST")]
+        [DataRow("Global\\TEST", "/srv/shm/SharedMemory.global.TEST")]
+        [DataRow("TEST_evt_dataexists", "/srv/shm/SharedMemory.u1000.TEST_evt_dataexists")]
+        [DataRow("TESTSharedMemory_OwnerMutex", "/srv/shm/SharedMemory.u1000.TESTSharedMemory_OwnerMutex")]
+        public void Directory_LinuxSpecificationSamples(string name, string expected)
+        {
+            Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm") + UnixFiles.FileName(name, Uid), "/srv/shm");
+            Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm/") + UnixFiles.FileName(name, Uid), "/srv/shm/");
+        }
     }
 }

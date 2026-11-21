@@ -20,6 +20,18 @@ namespace SharedMemoryTests
             Open();
         }
 
+        public EventFreeBuffer(string name, long bufferSize, SharedMemoryOptions options)
+            : base(name, bufferSize, true, options)
+        {
+            Open();
+        }
+
+        public EventFreeBuffer(string name, SharedMemoryOptions options)
+            : base(name, 0, false, options)
+        {
+            Open();
+        }
+
         public void WriteBytes(byte[] data, long bufferPosition = 0)
         {
             Write(data, bufferPosition);

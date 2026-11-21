@@ -1004,7 +1004,34 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// <see cref="TryGetInfo"/>'s read through a view of the first <paramref name="length"/> bytes. The view is ReadWrite: the header
+        /// Reads the header of the buffer named <paramref name="name"/> in the folder that <paramref name="options"/> names, without
+        /// opening it for use, as <see cref="TryGetInfo(string, out SharedBufferInfo)"/> does.
+        /// </summary>
+        /// <param name="name">The name of the buffer.</param>
+        /// <param name="options">The options a constructor would be given for the buffer. Only
+        /// <see cref="SharedMemoryOptions.UnixDirectory"/> is read: this never waits, so <see cref="SharedMemoryOptions.OpenMode"/>,
+        /// <see cref="SharedMemoryOptions.OpenTimeout"/> and the cancellation token are ignored, a cancelled token included.</param>
+        /// <param name="info">What the header said, or null if nothing has the name.</param>
+        /// <returns>true if a buffer has the name in that folder, ready or not; false if nothing has it there.</returns>
+        /// <remarks>
+        /// <para>On Linux the buffer is looked for in <see cref="SharedMemoryOptions.UnixDirectory"/>, or in /dev/shm when it is null; a
+        /// buffer whose last holder died without closing it is removed, as any open removes it, and this returns false. Windows
+        /// checks the value and otherwise ignores it, giving what the overload without options gives.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is null or empty. -or- <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// is not an absolute path: it is empty, does not start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux, the folder does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The buffer cannot be opened by this user.</exception>
+        /// <exception cref="PlatformNotSupportedException">This build has no named shared memory on this platform.</exception>
+        /// <exception cref="System.IO.IOException">The buffer's name could not be opened for another reason.</exception>
+        public static bool TryGetInfo(string name, SharedMemoryOptions options, out SharedBufferInfo info)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// <see cref="TryGetInfo(string, out SharedBufferInfo)"/>'s read through a view of the first <paramref name="length"/> bytes. The view is ReadWrite: the header
         /// is read with interlocked instructions, which write, and fault on a read-only page.
         /// </summary>
         private static SharedBufferInfo ReadInfo(string name, MemoryMappedFile file, long length)

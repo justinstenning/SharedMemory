@@ -107,6 +107,24 @@ namespace SharedMemory
         /// </summary>
         public CancellationToken OpenCancellationToken { get; set; }
 #endif
+
+        /// <summary>
+        /// The folder that holds the buffer's files on Linux, in place of /dev/shm: the buffer's own file, the temporary file a
+        /// create writes first, and its events' files, under the names they have in /dev/shm. The default, null, keeps
+        /// /dev/shm. Two processes share a buffer only when both give the same folder, or both give none.
+        /// </summary>
+        /// <remarks>
+        /// <para>The value must be an absolute path: it starts with <c>/</c> and holds no NUL character. Anything else, the empty
+        /// string included, makes the constructor throw <see cref="ArgumentException"/>, on every OS and build. A trailing
+        /// <c>/</c> is optional, and the path is used as given, symbolic links included.</para>
+        /// <para>The library never creates the folder. On Linux a folder that does not exist, or a path that is not a folder,
+        /// makes the constructor throw <see cref="System.IO.DirectoryNotFoundException"/> at once, whatever
+        /// <see cref="OpenTimeout"/> says. The folder is looked at each time a buffer or an event is created or opened, so one
+        /// mounted after a failed attempt is used by the next constructor. Any file system works, but the files are the
+        /// buffers' memory, so a memory-backed one (tmpfs) keeps them off disk.</para>
+        /// <para>Windows checks the value and otherwise ignores it.</para>
+        /// </remarks>
+        public string UnixDirectory { get; set; }
     }
 
     /// <summary>

@@ -29,7 +29,7 @@ using System;
 namespace SharedMemory
 {
     /// <summary>
-    /// The kind of buffer whose header <see cref="SharedBuffer.TryGetInfo"/> read: the library class that created it.
+    /// The kind of buffer whose header <see cref="SharedBuffer.TryGetInfo(string, out SharedBufferInfo)"/> read: the library class that created it.
     /// </summary>
     public enum SharedBufferKind
     {
@@ -66,7 +66,7 @@ namespace SharedMemory
     }
 
     /// <summary>
-    /// What a buffer's header said when <see cref="SharedBuffer.TryGetInfo"/> read it: its kind, its layout, whether its owner had
+    /// What a buffer's header said when <see cref="SharedBuffer.TryGetInfo(string, out SharedBufferInfo)"/> read it: its kind, its layout, whether its owner had
     /// finished creating it or has closed it, and its sizes.
     /// </summary>
     /// <remarks>A snapshot: the buffer can change, or go, at any time after it was read.</remarks>
