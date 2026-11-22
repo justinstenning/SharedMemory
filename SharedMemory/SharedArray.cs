@@ -273,7 +273,13 @@ namespace SharedMemory
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Write(ArraySegment<T> source, int startIndex = 0)
         {
-            throw new NotImplementedException();
+            if (source.Array == null)
+                throw new ArgumentNullException("source");
+            if (startIndex < 0 || startIndex > Length - source.Count)
+                throw new ArgumentOutOfRangeException("startIndex");
+
+            WriteWait();
+            WriteSegment(source, PositionOf(startIndex, source.Count));
         }
 #endif
 
@@ -289,7 +295,11 @@ namespace SharedMemory
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Write(ReadOnlySpan<T> source, int startIndex = 0)
         {
-            throw new NotImplementedException();
+            if (startIndex < 0 || startIndex > Length - source.Length)
+                throw new ArgumentOutOfRangeException("startIndex");
+
+            WriteWait();
+            WriteSpan(source, PositionOf(startIndex, source.Length));
         }
 #endif
 
@@ -345,7 +355,13 @@ namespace SharedMemory
         /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
         public void CopyTo(ArraySegment<T> destination, int startIndex = 0)
         {
-            throw new NotImplementedException();
+            if (destination.Array == null)
+                throw new ArgumentNullException("destination");
+            if (startIndex < 0 || startIndex > Length - destination.Count)
+                throw new ArgumentOutOfRangeException("startIndex");
+
+            ReadWait();
+            ReadSegment(destination, PositionOf(startIndex, destination.Count));
         }
 #endif
 
@@ -362,7 +378,11 @@ namespace SharedMemory
         /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
         public void CopyTo(Span<T> destination, int startIndex = 0)
         {
-            throw new NotImplementedException();
+            if (startIndex < 0 || startIndex > Length - destination.Length)
+                throw new ArgumentOutOfRangeException("startIndex");
+
+            ReadWait();
+            ReadSpan(destination, PositionOf(startIndex, destination.Length));
         }
 #endif
 

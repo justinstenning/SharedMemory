@@ -214,7 +214,10 @@ namespace SharedMemory
         public void Write<T>(ArraySegment<T> source, long bufferPosition = 0)
             where T : struct
         {
-            throw new NotImplementedException();
+            if (source.Array == null)
+                throw new ArgumentNullException("source");
+            WriteWait();
+            WriteSegment(source, bufferPosition);
         }
 #endif
 
@@ -232,7 +235,8 @@ namespace SharedMemory
         /// <c>T</c> for <see cref="Write{T}(ReadOnlySpan{T}, long)"/>.</remarks>
         public void Write(ReadOnlySpan<byte> source, long bufferPosition = 0)
         {
-            throw new NotImplementedException();
+            WriteWait();
+            WriteSpan(source, bufferPosition);
         }
 
         /// <summary>
@@ -250,7 +254,8 @@ namespace SharedMemory
         public void Write<T>(ReadOnlySpan<T> source, long bufferPosition = 0)
             where T : struct
         {
-            throw new NotImplementedException();
+            WriteWait();
+            WriteSpan(source, bufferPosition);
         }
 #endif
 
@@ -330,7 +335,10 @@ namespace SharedMemory
         public void Read<T>(ArraySegment<T> destination, long bufferPosition = 0)
             where T : struct
         {
-            throw new NotImplementedException();
+            if (destination.Array == null)
+                throw new ArgumentNullException("destination");
+            ReadWait();
+            ReadSegment(destination, bufferPosition);
         }
 #endif
 
@@ -347,7 +355,8 @@ namespace SharedMemory
         /// <remarks>Spans of bytes bind to this call under every C# version, as they do to <see cref="Write(ReadOnlySpan{byte}, long)"/>.</remarks>
         public void Read(Span<byte> destination, long bufferPosition = 0)
         {
-            throw new NotImplementedException();
+            ReadWait();
+            ReadSpan(destination, bufferPosition);
         }
 
         /// <summary>
@@ -365,7 +374,8 @@ namespace SharedMemory
         public void Read<T>(Span<T> destination, long bufferPosition = 0)
             where T : struct
         {
-            throw new NotImplementedException();
+            ReadWait();
+            ReadSpan(destination, bufferPosition);
         }
 #endif
 

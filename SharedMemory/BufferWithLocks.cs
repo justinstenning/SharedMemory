@@ -354,7 +354,8 @@ namespace SharedMemory
         /// <summary>
         /// Prevents write operations from deadlocking by throwing a TimeoutException if writes are not let through within <see cref="ReadWriteTimeout"/> milliseconds
         /// </summary>
-        private void WriteWait()
+        /// <remarks>Internal for the segment and span writes, which <see cref="SharedBuffer"/>'s protected writes do not carry.</remarks>
+        internal void WriteWait()
         {
             // A closed buffer's write throws ObjectDisposedException rather than wait, as its events may be disposed
             if (!IsOpen)
@@ -417,7 +418,8 @@ namespace SharedMemory
         /// <summary>
         /// Prevents read operations from deadlocking by throwing a TimeoutException if reads are not let through within <see cref="ReadWriteTimeout"/> milliseconds
         /// </summary>
-        private void ReadWait()
+        /// <remarks>Internal for the segment and span reads, which <see cref="SharedBuffer"/>'s protected reads do not carry.</remarks>
+        internal void ReadWait()
         {
             // A closed buffer's read throws ObjectDisposedException rather than wait, as its events may be disposed
             if (!IsOpen)
