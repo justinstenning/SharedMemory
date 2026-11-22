@@ -797,6 +797,165 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
+        /// made.</param>
+        /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Action<ulong, byte[]> remoteCallHandler, RpcBufferOptions options) :
+            this(name, options)
+        {
+            RemoteCallHandler = remoteCallHandler;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
+        /// made.</param>
+        /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], Task> asyncRemoteCallHandler, RpcBufferOptions options) :
+            this(name, options)
+        {
+            AsyncRemoteCallHandler = asyncRemoteCallHandler;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
+        /// made.</param>
+        /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], byte[]> remoteCallHandlerWithResult, RpcBufferOptions options) :
+            this(name, options)
+        {
+            RemoteCallHandlerWithResult = remoteCallHandlerWithResult;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
+        /// made.</param>
+        /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], Task<byte[]>> asyncRemoteCallHandlerWithResult, RpcBufferOptions options) :
+            this(name, options)
+        {
+            AsyncRemoteCallHandlerWithResult = asyncRemoteCallHandlerWithResult;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
+        /// made.</param>
+        /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, RpcBufferOptions options) :
+            this(name, NotImplemented(options))
+        {
+        }
+
+        // Not implemented yet: the constructors with options throw before anything is made
+        static int NotImplemented(RpcBufferOptions options)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>

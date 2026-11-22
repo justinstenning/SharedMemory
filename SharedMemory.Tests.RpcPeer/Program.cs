@@ -12,6 +12,8 @@ namespace SharedMemoryTests.RpcPeer
     /// </summary>
     /// <remarks>
     /// <code>
+    /// dir [{path}]   the RpcBufferOptions.UnixDirectory of the later open and pair commands, which then use the constructor
+    ///                with options; without a path, today's constructor again
     /// open {name}    an RpcBuffer on the channel; replies owner or opener
     /// pair {name}    an owner and an opener on the channel, both in this process, and one call from the owner to the opener
     /// call {hex}     a call from the RpcBuffer that open made, with a 5 s timeout; replies with the answer as hex
@@ -26,6 +28,8 @@ namespace SharedMemoryTests.RpcPeer
 
         static readonly List<RpcEndpoint> endpoints = new List<RpcEndpoint>();
         static RpcEndpoint opened;
+        // The dir command's folder, or null for none
+        static string directory;
 
         static int Main()
         {
@@ -64,14 +68,17 @@ namespace SharedMemoryTests.RpcPeer
         {
             switch (args[0])
             {
+                case "dir":
+                    directory = args.Length > 1 ? args[1] : null;
+                    return null;
                 case "open":
                     if (opened != null)
                         throw new InvalidOperationException("The peer already has a channel open.");
-                    opened = Add(new RpcEndpoint(args[1], Increment));
+                    opened = Add(New(args[1]));
                     return opened.IsChannelOwner ? "owner" : "opener";
                 case "pair":
-                    RpcEndpoint owner = Add(new RpcEndpoint(args[1], Increment));
-                    RpcEndpoint opener = Add(new RpcEndpoint(args[1], Increment));
+                    RpcEndpoint owner = Add(New(args[1]));
+                    RpcEndpoint opener = Add(New(args[1]));
                     if (!owner.IsChannelOwner || opener.IsChannelOwner)
                         throw new InvalidOperationException("The first RpcBuffer must be the owner and the second the opener.");
                     Check(owner.RemoteRequest(new byte[] { 1 }, 5000), new byte[] { 2 });
@@ -105,6 +112,15 @@ namespace SharedMemoryTests.RpcPeer
                 default:
                     throw new ArgumentException("Unknown command: " + args[0]);
             }
+        }
+
+        /// <summary>
+        /// An RpcEndpoint on the channel <paramref name="name"/>: with the dir command's folder through the constructor with options,
+        /// or without one through today's.
+        /// </summary>
+        static RpcEndpoint New(string name)
+        {
+            return directory == null ? new RpcEndpoint(name, Increment) : new RpcEndpoint(name, Increment, RpcEndpoint.InDirectory(directory));
         }
 
         static RpcEndpoint Add(RpcEndpoint endpoint)

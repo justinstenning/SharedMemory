@@ -15,6 +15,22 @@ namespace SharedMemoryTests
         {
         }
 
+        /// <summary>
+        /// The same through the constructor that takes options, given <paramref name="options"/> as they are, null included.
+        /// </summary>
+        public RpcEndpoint(string name, byte increment, RpcBufferOptions options)
+            : base(name, (Func<ulong, byte[], byte[]>)((id, payload) => Add(payload, increment)), options)
+        {
+        }
+
+        /// <summary>
+        /// Options with the capacity of the endpoints made without options, 4096 bytes, and <paramref name="directory"/>.
+        /// </summary>
+        public static RpcBufferOptions InDirectory(string directory)
+        {
+            return new RpcBufferOptions { BufferCapacity = 4096, UnixDirectory = directory };
+        }
+
         public static byte[] Add(byte[] payload, byte increment)
         {
             var answer = new byte[payload.Length];
