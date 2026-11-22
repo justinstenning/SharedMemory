@@ -279,7 +279,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// A source one byte, one element or one structure field too big for a node throws ArgumentException naming both sizes,
-        /// at once on a full ring with a 5 s timeout, and leaves the ring's metadata as it was: the next read and write work.
+        /// at once on a full ring with a 5 s timeout, and leaves the ring's metadata as it was, as it does with a node free: the
+        /// next read and write work.
         /// </summary>
         [TestMethod]
         [DataRow("byte[]", 33)]
@@ -300,8 +301,7 @@ namespace SharedMemoryTests
                 byte[] first = Fill(owner);
                 byte[] before = owner.Metadata();
 
-                var timer = Stopwatch.StartNew();
-                ArgumentException thrown = Assert.ThrowsExactly<ArgumentException>(() =>
+                Action tooBig = () =>
                 {
                     if (call == "T")
                     {
@@ -310,7 +310,9 @@ namespace SharedMemoryTests
                     }
                     else
                         TryWriteWith(call, owner, Pattern(bytes, 1), LongTimeout);
-                }, call);
+                };
+                var timer = Stopwatch.StartNew();
+                ArgumentException thrown = Assert.ThrowsExactly<ArgumentException>(tooBig, call);
                 timer.Stop();
 
                 Console.WriteLine("{0}: {1} after {2} ms", call, thrown.Message, timer.ElapsedMilliseconds);
@@ -325,6 +327,11 @@ namespace SharedMemoryTests
                 int length;
                 Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(destination, out length, TimeSpan.Zero), call + ": the next read");
                 CollectionAssert.AreEqual(first, Take(destination, length), call + ": the first item");
+
+                // With a node free, the same, before the node is taken
+                before = owner.Metadata();
+                Assert.ThrowsExactly<ArgumentException>(tooBig, call + ", with a node free");
+                CollectionAssert.AreEqual(before, owner.Metadata(), call + ", with a node free: the ring's metadata changed");
                 byte[] next = Pattern(NodeSize, 200);
                 Assert.AreEqual(CircularBufferStatus.Ok, TryWriteWith(call == "T" ? "byte[]" : call, owner, next, TimeSpan.Zero), call + ": the next write, of a whole node");
             }
@@ -475,7 +482,7 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// A read callback gets the item's length, for items of 1 byte, 100 bytes and a whole node, and the call's length is what
-        /// the callback returns.
+        /// the callback returns, unchecked: 7, -1 and more than a node.
         /// </summary>
         [TestMethod]
         public void TryRead_Callback_GetsTheItemsLength()
@@ -485,8 +492,10 @@ namespace SharedMemoryTests
             using (var owner = new CircularBuffer(name, NodeCount, bigNode))
             using (var opener = new CircularBuffer(name))
             {
-                foreach (int size in new[] { 1, 100, bigNode })
+                int[] sizes = { 1, 100, bigNode }, returns = { 7, -1, bigNode + 1 };
+                for (int i = 0; i < sizes.Length; i++)
                 {
+                    int size = sizes[i], returned = returns[i];
                     byte[] item = Pattern(size, (byte)size);
                     Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
                     int given = -1;
@@ -497,11 +506,11 @@ namespace SharedMemoryTests
                         given = n;
                         got = new byte[n];
                         Marshal.Copy(p, got, 0, n);
-                        return 7;
+                        return returned;
                     }, out length, TimeSpan.Zero), size + " bytes");
                     Assert.AreEqual(size, given, "The callback's length for an item of " + size + " bytes");
                     CollectionAssert.AreEqual(item, got, size + " bytes");
-                    Assert.AreEqual(7, length, "The call's length is the callback's return");
+                    Assert.AreEqual(returned, length, "The call's length is the callback's return");
                 }
             }
         }
@@ -564,7 +573,7 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// TooSmall on one instance leaves the item for another reader: a second instance in this process, or one in another
-        /// process, gets the whole item.
+        /// process, gets the whole item, and then the items after it, in order.
         /// </summary>
         [TestMethod]
         [DataRow("this process")]
@@ -576,23 +585,29 @@ namespace SharedMemoryTests
             using (var opener = new CircularBuffer(name))
             {
                 byte[] item = Pattern(20, 1);
-                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+                byte[][] after = { Pattern(6, 100), Pattern(10, 150) };
+                foreach (byte[] queued in new[] { item, after[0], after[1] })
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(queued, TimeSpan.Zero));
                 int length;
                 Assert.AreEqual(CircularBufferStatus.TooSmall, owner.TryRead(new byte[19], out length, TimeSpan.Zero));
                 Assert.AreEqual(item.Length, length);
 
                 if (where == "this process")
                 {
-                    var destination = new byte[NodeSize];
-                    Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(destination, out length, TimeSpan.Zero));
-                    CollectionAssert.AreEqual(item, Take(destination, length));
+                    foreach (byte[] expected in new[] { item, after[0], after[1] })
+                    {
+                        var destination = new byte[NodeSize];
+                        Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(destination, out length, TimeSpan.Zero));
+                        CollectionAssert.AreEqual(expected, Take(destination, length));
+                    }
                 }
                 else
                 {
                     using (var peer = PeerProcess.Start())
                     {
                         peer.Ok("open circular " + name);
-                        Assert.AreEqual("Ok " + item.Length + " " + PeerProtocol.ToHex(item), peer.Ok("tryread " + NodeSize + " 1000"));
+                        foreach (byte[] expected in new[] { item, after[0], after[1] })
+                            Assert.AreEqual("Ok " + expected.Length + " " + PeerProtocol.ToHex(expected), peer.Ok("tryread " + NodeSize + " 1000"));
                         peer.Exit();
                     }
                 }
@@ -625,8 +640,10 @@ namespace SharedMemoryTests
                 Assert.AreEqual(CircularBufferStatus.TooSmall, read.Status, call);
                 Assert.AreEqual(24 / ElementSize(call), read.Length, call + ": the item's size in the call's unit");
 
-                read = TryReadWith(call, opener, read.Length, TimeSpan.Zero);
+                int size = read.Length;
+                read = TryReadWith(call, opener, size, TimeSpan.Zero);
                 Assert.AreEqual(CircularBufferStatus.Ok, read.Status, call);
+                Assert.AreEqual(size, read.Length, call + ": the length of the read with room");
                 CollectionAssert.AreEqual(item, Take(read.Got, item.Length), call);
             }
         }
@@ -654,6 +671,48 @@ namespace SharedMemoryTests
                 CollectionAssert.AreEqual(Take(item, 8), Take(Bytes(destination), 8));
                 Assert.IsTrue(destination.Skip(2).All(e => e == UntouchedInt), "The elements past the item's whole ones");
                 Assert.AreEqual(0, Queued(owner), "The item is taken");
+            }
+        }
+
+        /// <summary>
+        /// The same 10-byte item through each typed call: into 1 element, TooSmall with 2, its whole elements, nothing copied and
+        /// the item left; into 2 and 3, Ok with 2, its last 2 bytes not copied. The array call into 2 and 3 is
+        /// TryRead_ItemNotWholeElements_AsRead.
+        /// </summary>
+        [TestMethod]
+        [DataRow("T[]", 1)]
+        [DataRow("ArraySegment<T>", 1)]
+        [DataRow("ArraySegment<T>", 2)]
+        [DataRow("ArraySegment<T>", 3)]
+#if LIBRARY_SPANS
+        [DataRow("Span<T>", 1)]
+        [DataRow("Span<T>", 2)]
+        [DataRow("Span<T>", 3)]
+#endif
+        public void TryRead_ItemNotWholeElements_EachTypedCall(string call, int elements)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var opener = new CircularBuffer(name))
+            {
+                byte[] item = Pattern(10, 1);
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+
+                Read read = TryReadWith(call, opener, elements, TimeSpan.Zero);
+                Assert.AreEqual(2, read.Length, call + " into " + elements + ": the item's whole elements");
+                if (elements < 2)
+                {
+                    Assert.AreEqual(CircularBufferStatus.TooSmall, read.Status, call + " into " + elements);
+                    Assert.IsTrue(read.Got.All(b => b == Untouched), call + " into " + elements + ": nothing copied");
+                    Assert.AreEqual(1, Queued(owner), call + " into " + elements + ": the item is left");
+                }
+                else
+                {
+                    Assert.AreEqual(CircularBufferStatus.Ok, read.Status, call + " into " + elements);
+                    CollectionAssert.AreEqual(Take(item, 8), Take(read.Got, 8), call + " into " + elements + ": the whole elements");
+                    Assert.IsTrue(read.Got.Skip(8).All(b => b == Untouched), call + " into " + elements + ": the bytes past the whole elements");
+                    Assert.AreEqual(0, Queued(owner), call + " into " + elements + ": the item is taken");
+                }
             }
         }
 
@@ -698,7 +757,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// TryRead(out T) of an item bigger than T: TooSmall with its size, and the item stays; of one shorter than T: Ok with its
-        /// size, reading T as Read(out T) does; of one of T's size: Ok.
+        /// size, reading all of T from the node as Read(out T) does, the bytes past the item what the node held before; of one of
+        /// T's size: Ok.
         /// </summary>
         [TestMethod]
         public void TryReadStruct_ItemSizes()
@@ -707,6 +767,17 @@ namespace SharedMemoryTests
             using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
             using (var opener = new CircularBuffer(name))
             {
+                // Each node first holds 16 known bytes, and the ring comes round to its first node
+                var held = new byte[NodeCount][];
+                var scratch = new byte[NodeSize];
+                for (int i = 0; i < NodeCount; i++)
+                {
+                    held[i] = Pattern(16, (byte)(200 + 16 * i));
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(held[i], TimeSpan.Zero));
+                    Assert.AreEqual(16, owner.Read(scratch, timeout: 0));
+                }
+
+                // In the first three nodes
                 byte[] bigger = Pattern(20, 1), shorter = Pattern(12, 50), exact = Pattern(16, 100);
                 foreach (byte[] item in new[] { bigger, shorter, exact })
                     Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
@@ -722,7 +793,7 @@ namespace SharedMemoryTests
 
                 Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(out value, out length, TimeSpan.Zero), "An item shorter than T");
                 Assert.AreEqual(12, length);
-                CollectionAssert.AreEqual(shorter, Take(FastStructure.ToBytes(ref value), 12));
+                CollectionAssert.AreEqual(shorter.Concat(held[1].Skip(12)).ToArray(), FastStructure.ToBytes(ref value), "The item, then the rest of its node");
 
                 Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(out value, out length, TimeSpan.Zero), "An item of T's size");
                 Assert.AreEqual(16, length);
@@ -774,11 +845,14 @@ namespace SharedMemoryTests
                 Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(Pattern(8, 1), TimeSpan.Zero));
                 Assert.AreEqual(CircularBufferStatus.TimedOut, owner.TryWrite(Pattern(8, 1), TimeSpan.Zero));
 
+                byte[] item = Pattern(8, 1);
                 var writes = new List<long>();
                 for (int i = 0; i < 10; i++)
                 {
                     var timer = Stopwatch.StartNew();
-                    Assert.AreEqual(CircularBufferStatus.TimedOut, owner.TryWrite(Pattern(8, 1), TimeSpan.Zero), "A write to the full ring");
+                    CircularBufferStatus status = owner.TryWrite(item, TimeSpan.Zero);
+                    timer.Stop();
+                    Assert.AreEqual(CircularBufferStatus.TimedOut, status, "A write to the full ring");
                     writes.Add(timer.ElapsedTicks * 1000000 / Stopwatch.Frequency);
                 }
                 Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
@@ -786,7 +860,9 @@ namespace SharedMemoryTests
                 for (int i = 0; i < 10; i++)
                 {
                     var timer = Stopwatch.StartNew();
-                    Assert.AreEqual(CircularBufferStatus.TimedOut, owner.TryRead(destination, out length, TimeSpan.Zero), "A read of the empty ring");
+                    CircularBufferStatus status = owner.TryRead(destination, out length, TimeSpan.Zero);
+                    timer.Stop();
+                    Assert.AreEqual(CircularBufferStatus.TimedOut, status, "A read of the empty ring");
                     reads.Add(timer.ElapsedTicks * 1000000 / Stopwatch.Frequency);
                 }
 
@@ -840,15 +916,18 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// -2 ms, -1.5 ms and Int32.MaxValue + 1 ms, for a read with an item waiting and a write with a node free: each throws
-        /// ArgumentOutOfRangeException for timeout before anything waits or changes.
+        /// -2 ms, -1.5 ms, Int32.MaxValue ms and one tick, and Int32.MaxValue + 1 ms, for a read with an item waiting and a write
+        /// with a node free: each throws ArgumentOutOfRangeException for timeout before anything waits or changes. -1.5 ms and
+        /// Int32.MaxValue ms and one tick would pass a check made after truncating to milliseconds.
         /// </summary>
         [TestMethod]
         [DataRow("Read", -20000L)]
         [DataRow("Read", -15000L)]
+        [DataRow("Read", int.MaxValue * 10000L + 1)]
         [DataRow("Read", (int.MaxValue + 1L) * 10000)]
         [DataRow("Write", -20000L)]
         [DataRow("Write", -15000L)]
+        [DataRow("Write", int.MaxValue * 10000L + 1)]
         [DataRow("Write", (int.MaxValue + 1L) * 10000)]
         public void Timeout_OutOfRange_Throws(string call, long ticks)
         {
@@ -900,6 +979,61 @@ namespace SharedMemoryTests
                 {
                     Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, timeout), "TryWrite with " + timeout);
                     Assert.AreEqual(1, Queued(owner));
+                }
+            }
+        }
+
+        /// <summary>
+        /// A null array or callback, a default segment, and a negative length or capacity: each call throws ArgumentNullException or
+        /// ArgumentOutOfRangeException naming the argument, before it looks at its token, which is already cancelled, and with
+        /// the ring's metadata as it was.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TryWrite T[]", "source")]
+        [DataRow("TryWrite ArraySegment<T>", "source")]
+        [DataRow("TryWrite IntPtr", "length")]
+        [DataRow("TryWrite Func", "writeFunc")]
+        [DataRow("TryRead T[]", "destination")]
+        [DataRow("TryRead ArraySegment<T>", "destination")]
+        [DataRow("TryRead IntPtr", "capacity")]
+        [DataRow("TryRead Func", "readFunc")]
+        public void Arguments_Invalid_ThrowBeforeTheToken(string call, string parameter)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new PeekRing(name, NodeCount, NodeSize))
+            using (var cancel = new CancellationTokenSource())
+            {
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(Pattern(8, 1), TimeSpan.Zero), "An item for the reads");
+                byte[] before = owner.Metadata();
+                cancel.Cancel();
+                CancellationToken token = cancel.Token;
+                int length;
+                IntPtr memory = Marshal.AllocHGlobal(NodeSize);
+                try
+                {
+                    Action invalid;
+                    switch (call)
+                    {
+                        case "TryWrite T[]": invalid = () => owner.TryWrite((int[])null, Second, token); break;
+                        case "TryWrite ArraySegment<T>": invalid = () => owner.TryWrite(default(ArraySegment<int>), Second, token); break;
+                        case "TryWrite IntPtr": invalid = () => owner.TryWrite(memory, -1, Second, token); break;
+                        case "TryWrite Func": invalid = () => owner.TryWrite((Func<IntPtr, int, int>)null, out length, Second, token); break;
+                        case "TryRead T[]": invalid = () => owner.TryRead((int[])null, out length, Second, token); break;
+                        case "TryRead ArraySegment<T>": invalid = () => owner.TryRead(default(ArraySegment<int>), out length, Second, token); break;
+                        case "TryRead IntPtr": invalid = () => owner.TryRead(memory, -1, out length, Second, token); break;
+                        case "TryRead Func": invalid = () => owner.TryRead((Func<IntPtr, int, int>)null, out length, Second, token); break;
+                        default: throw new ArgumentException("Unknown call: " + call);
+                    }
+
+                    ArgumentException thrown = parameter == "length" || parameter == "capacity"
+                        ? Assert.ThrowsExactly<ArgumentOutOfRangeException>(invalid, call)
+                        : (ArgumentException)Assert.ThrowsExactly<ArgumentNullException>(invalid, call);
+                    Assert.AreEqual(parameter, thrown.ParamName, call);
+                    CollectionAssert.AreEqual(before, owner.Metadata(), call + ": the ring's metadata changed");
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(memory);
                 }
             }
         }
@@ -1005,6 +1139,58 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A token cancelled by the callback itself, once the call holds its node: the call finishes and returns Ok, since the
+        /// token is not looked at once a node is taken. The read's item is taken once, and the write's item posted once.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Read")]
+        [DataRow("Write")]
+        public void Token_CancelledInTheCallback_TheCallFinishesOk(string call)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var opener = new CircularBuffer(name))
+            using (var cancel = new CancellationTokenSource())
+            {
+                byte[] item = Pattern(12, 1), next = Pattern(8, 50);
+                var destination = new byte[NodeSize];
+                int length;
+                if (call == "Read")
+                {
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(next, TimeSpan.Zero));
+                    byte[] got = null;
+                    Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead((p, n) =>
+                    {
+                        cancel.Cancel();
+                        got = new byte[n];
+                        Marshal.Copy(p, got, 0, n);
+                        return n;
+                    }, out length, Second, cancel.Token), "The read cancelled in its callback");
+                    Assert.AreEqual(item.Length, length, "The read's length");
+                    CollectionAssert.AreEqual(item, got, "The read's item");
+                }
+                else
+                {
+                    Assert.AreEqual(CircularBufferStatus.Ok, opener.TryWrite((p, size) =>
+                    {
+                        cancel.Cancel();
+                        Marshal.Copy(item, 0, p, item.Length);
+                        return item.Length;
+                    }, out length, Second, cancel.Token), "The write cancelled in its callback");
+                    Assert.AreEqual(item.Length, length, "The write's length");
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(next, TimeSpan.Zero));
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
+                    CollectionAssert.AreEqual(item, Take(destination, length), "The write's item");
+                }
+
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(next, Take(destination, length), "The item after, next");
+                Assert.AreEqual(0, Queued(owner));
+            }
+        }
+
+        /// <summary>
         /// A reader in another process waits beside a reader here; the one here is cancelled, and the other process's reader
         /// still gets the next item.
         /// </summary>
@@ -1031,6 +1217,45 @@ namespace SharedMemoryTests
                 byte[] item = Pattern(12, 1);
                 Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, Second));
                 Assert.AreEqual("ok Ok " + item.Length + " " + PeerProtocol.ToHex(item), peer.ReplyTo("tryread"), "The other process's reader");
+                Assert.AreEqual(0, Queued(owner));
+                peer.Exit();
+            }
+        }
+
+        /// <summary>
+        /// A writer in another process waits beside a writer here, at a full ring; the one here is cancelled, and once a node is
+        /// freed the other process's writer gets it: its item comes after the ring's items, whole.
+        /// </summary>
+        [TestMethod]
+        public void Token_CancelBesideAWriterInAnotherProcess()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var opener = new CircularBuffer(name))
+            using (var peer = PeerProcess.Start())
+            using (var cancel = new CancellationTokenSource())
+            {
+                byte[] first = Fill(owner);
+                byte[] theirs = Pattern(12, 1);
+                peer.Ok("open circular " + name);
+                peer.Post("trywrite " + PeerProtocol.ToHex(theirs) + " 10000");
+                Task<CircularBufferStatus> waiting = Start(() => opener.TryWrite(Pattern(8, 90), Infinite, cancel.Token));
+                Thread.Sleep(200);
+                Assert.IsFalse(waiting.IsCompleted, "The writer here should be waiting");
+                Assert.ThrowsExactly<TimeoutException>(() => peer.ReplyTo("trywrite", 100), "The other process's writer should be waiting");
+                cancel.Cancel();
+                Assert.IsTrue(SpinWait.SpinUntil(() => waiting.IsCompleted, 5000), "The writer here did not return once cancelled");
+                Assert.IsInstanceOfType(waiting.Exception == null ? null : waiting.Exception.InnerException, typeof(OperationCanceledException));
+
+                var destination = new byte[NodeSize];
+                int length;
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(first, Take(destination, length), "The ring's first item");
+                Assert.AreEqual("ok Ok", peer.ReplyTo("trywrite"), "The other process's writer");
+                for (int i = 1; i < NodeCount - 1; i++)
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero), "The ring's other items");
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(theirs, Take(destination, length), "The other process's item, last");
                 Assert.AreEqual(0, Queued(owner));
                 peer.Exit();
             }
