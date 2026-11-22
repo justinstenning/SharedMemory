@@ -279,8 +279,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// A source one byte, one element or one structure field too big for a node throws ArgumentException naming both sizes,
-        /// at once on a full ring with a 5 s timeout, and leaves the ring's metadata as it was, as it does with a node free: the
-        /// next read and write work.
+        /// at once on a full ring with a 5 s timeout, and leaves the ring's metadata as it was, as it does with a token already
+        /// cancelled and with a node free: the next read and write work.
         /// </summary>
         [TestMethod]
         [DataRow("byte[]", 33)]
@@ -301,18 +301,18 @@ namespace SharedMemoryTests
                 byte[] first = Fill(owner);
                 byte[] before = owner.Metadata();
 
-                Action tooBig = () =>
+                Action<CancellationToken> tooBig = token =>
                 {
                     if (call == "T")
                     {
                         var big = new ThirtySix();
-                        owner.TryWrite(ref big, LongTimeout);
+                        owner.TryWrite(ref big, LongTimeout, token);
                     }
                     else
-                        TryWriteWith(call, owner, Pattern(bytes, 1), LongTimeout);
+                        TryWriteWith(call, owner, Pattern(bytes, 1), LongTimeout, token);
                 };
                 var timer = Stopwatch.StartNew();
-                ArgumentException thrown = Assert.ThrowsExactly<ArgumentException>(tooBig, call);
+                ArgumentException thrown = Assert.ThrowsExactly<ArgumentException>(() => tooBig(CancellationToken.None), call);
                 timer.Stop();
 
                 Console.WriteLine("{0}: {1} after {2} ms", call, thrown.Message, timer.ElapsedMilliseconds);
@@ -322,6 +322,12 @@ namespace SharedMemoryTests
                 Assert.AreEqual(call == "T" ? "T" : call == "IntPtr" ? "length" : "source", thrown.ParamName, call);
                 Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, call + ": it should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
                 CollectionAssert.AreEqual(before, owner.Metadata(), call + ": the ring's metadata changed");
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    cancelled.Cancel();
+                    Assert.ThrowsExactly<ArgumentException>(() => tooBig(cancelled.Token), call + ", with a token already cancelled");
+                }
+                CollectionAssert.AreEqual(before, owner.Metadata(), call + ", with a token already cancelled: the ring's metadata changed");
 
                 var destination = new byte[NodeSize];
                 int length;
@@ -330,7 +336,7 @@ namespace SharedMemoryTests
 
                 // With a node free, the same, before the node is taken
                 before = owner.Metadata();
-                Assert.ThrowsExactly<ArgumentException>(tooBig, call + ", with a node free");
+                Assert.ThrowsExactly<ArgumentException>(() => tooBig(CancellationToken.None), call + ", with a node free");
                 CollectionAssert.AreEqual(before, owner.Metadata(), call + ", with a node free: the ring's metadata changed");
                 byte[] next = Pattern(NodeSize, 200);
                 Assert.AreEqual(CircularBufferStatus.Ok, TryWriteWith(call == "T" ? "byte[]" : call, owner, next, TimeSpan.Zero), call + ": the next write, of a whole node");
@@ -356,6 +362,7 @@ namespace SharedMemoryTests
                 Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite((p, s) => { size = s; Marshal.Copy(node, 0, p, node.Length); return returned; }, out length, TimeSpan.Zero));
                 Assert.AreEqual(NodeSize, size, "The callback gets the node's size");
                 Assert.AreEqual(held, length, "TryWrite's length for a callback that returned " + returned);
+                Assert.AreEqual(1, Queued(owner), "The item posted, empty or not");
 
                 byte[] marker = Pattern(4, 99);
                 Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(marker, TimeSpan.Zero));
@@ -705,6 +712,10 @@ namespace SharedMemoryTests
                     Assert.AreEqual(CircularBufferStatus.TooSmall, read.Status, call + " into " + elements);
                     Assert.IsTrue(read.Got.All(b => b == Untouched), call + " into " + elements + ": nothing copied");
                     Assert.AreEqual(1, Queued(owner), call + " into " + elements + ": the item is left");
+                    var whole = new byte[NodeSize];
+                    int length;
+                    Assert.AreEqual(CircularBufferStatus.Ok, opener.TryRead(whole, out length, TimeSpan.Zero), call + " into " + elements + ": the read after");
+                    CollectionAssert.AreEqual(item, Take(whole, length), call + " into " + elements + ": the item left, whole");
                 }
                 else
                 {
@@ -802,7 +813,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// TryRead(out T) of a structure bigger than a node throws ArgumentException before it waits.
+        /// TryRead(out T) of a structure bigger than a node throws ArgumentException before it waits, and before it looks at a
+        /// token already cancelled.
         /// </summary>
         [TestMethod]
         public void TryReadStruct_TBiggerThanANode_Throws()
@@ -820,6 +832,11 @@ namespace SharedMemoryTests
                 StringAssert.Contains(thrown.Message, "36 bytes");
                 StringAssert.Contains(thrown.Message, "holds " + NodeSize);
                 Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, "It should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    cancelled.Cancel();
+                    Assert.ThrowsExactly<ArgumentException>(() => owner.TryRead(out value, out length, LongTimeout, cancelled.Token), "With a token already cancelled");
+                }
             }
         }
 
@@ -917,7 +934,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// -2 ms, -1.5 ms, Int32.MaxValue ms and one tick, and Int32.MaxValue + 1 ms, for a read with an item waiting and a write
-        /// with a node free: each throws ArgumentOutOfRangeException for timeout before anything waits or changes. -1.5 ms and
+        /// with a node free: each throws ArgumentOutOfRangeException for timeout before anything waits or changes, and before the
+        /// call looks at a token already cancelled. -1.5 ms and
         /// Int32.MaxValue ms and one tick would pass a check made after truncating to milliseconds.
         /// </summary>
         [TestMethod]
@@ -946,6 +964,16 @@ namespace SharedMemoryTests
                 Assert.AreEqual("timeout", thrown.ParamName, call + " " + timeout);
                 StringAssert.Contains(thrown.Message, "from zero to Int32.MaxValue milliseconds, or Timeout.InfiniteTimeSpan", call + " " + timeout);
                 CollectionAssert.AreEqual(before, owner.Metadata(), call + " " + timeout + ": the ring's metadata changed");
+
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    cancelled.Cancel();
+                    thrown = call == "Read"
+                        ? Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => owner.TryRead(new byte[NodeSize], out length, timeout, cancelled.Token))
+                        : Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => owner.TryWrite(item, timeout, cancelled.Token));
+                }
+                Assert.AreEqual("timeout", thrown.ParamName, call + " " + timeout + ", with a token already cancelled");
+                CollectionAssert.AreEqual(before, owner.Metadata(), call + " " + timeout + ", with a token already cancelled: the ring's metadata changed");
             }
         }
 
@@ -981,6 +1009,21 @@ namespace SharedMemoryTests
                     Assert.AreEqual(1, Queued(owner));
                 }
             }
+        }
+
+        /// <summary>
+        /// The conversion every Try call's timeout goes through: whole milliseconds, a fraction truncated (one tick and 0.9999 ms
+        /// give 0, 1.5 ms gives 1), -1 ms Timeout.Infinite, and Int32.MaxValue ms itself.
+        /// </summary>
+        [TestMethod]
+        [DataRow(1L, 0)]
+        [DataRow(9999L, 0)]
+        [DataRow(15000L, 1)]
+        [DataRow(-10000L, -1)]
+        [DataRow(int.MaxValue * 10000L, int.MaxValue)]
+        public void Timeout_Conversion_TruncatesToWholeMilliseconds(long ticks, int milliseconds)
+        {
+            Assert.AreEqual(milliseconds, WaitTimeout.ToMilliseconds(TimeSpan.FromTicks(ticks)));
         }
 
         /// <summary>
