@@ -121,8 +121,9 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// A buffer under one folder is not found from another, nor from /var/tmp, and one under /var/tmp is not found from the
-        /// folder: each open throws FileNotFoundException naming the lock file it looked for, and makes nothing, not even the lock
-        /// folder. A create-or-open in another folder creates a buffer of its own.
+        /// folder: each open throws FileNotFoundException naming the lock file it looked for, and leaves no lock file. A class that
+        /// makes its events before its buffer makes the lock folder with them, which stays, empty, as under /var/tmp; the others
+        /// make nothing. A create-or-open in another folder creates a buffer of its own.
         /// </summary>
         [TestMethod]
         [OSCondition(OperatingSystems.OSX)]
@@ -143,7 +144,9 @@ namespace SharedMemoryTests
                     Assert.AreEqual(LockFolderOf(b, name) + "/" + UnixFiles.LockFileName(name), inB.FileName, kind + ": the lock file the open in another folder looked for");
                     var inVarTmp = Assert.ThrowsExactly<FileNotFoundException>(() => Make(kind, name, false, OptionsFor(kind, null)).Dispose(), kind + ": an open without a folder");
                     Assert.AreEqual(VarTmp + ".SharedMemory-uid" + Uid() + "/" + UnixFiles.LockFileName(name), inVarTmp.FileName, kind + ": the lock file the open without a folder looked for");
-                    AssertEntries(b, new string[0], kind + ": the other folder after the open");
+                    bool eventsFirst = kind == ReadWrite || kind == IntArray || kind == Locks;
+                    AssertEntries(b, eventsFirst ? new[] { Path.GetFileName(LockFolderOf(b, name)) } : new string[0], kind + ": the other folder after the open");
+                    AssertEntries(LockFolderOf(b, name), new string[0], kind + ": the other folder's lock folder after the open");
                     AssertNoneInVarTmp(name);
 
                     if (kind != Locks && kind != Plain)
