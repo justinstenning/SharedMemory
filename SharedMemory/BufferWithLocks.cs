@@ -310,21 +310,25 @@ namespace SharedMemory
                     wait = leftMs < WaitSlice ? (int)leftMs : WaitSlice;
                 }
 
+                bool through;
                 try
                 {
-                    if (gate.WaitOne(wait))
-                        return true;
+                    through = gate.WaitOne(wait);
                 }
                 catch (ObjectDisposedException)
                 {
                     // Dispose on another thread disposed the event
                     throw new ObjectDisposedException(Name);
                 }
-                if (wait == 0)
-                    return false;
+                // After every slice, the gate open or not: the wait changed neither gate, so a cancel or a Close that came before
+                // the gate opened still ends the call
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!IsOpen)
                     throw new ObjectDisposedException(Name);
+                if (through)
+                    return true;
+                if (wait == 0)
+                    return false;
             }
         }
 
