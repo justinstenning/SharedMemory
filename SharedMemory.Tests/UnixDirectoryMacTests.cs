@@ -283,10 +283,97 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A lock folder is given its mode without following links. Under a folder that other users can write and that is not
+        /// sticky, another user can rename the lock folder between the mkdir that made it, or the lstat that found a global one of
+        /// this user's at another mode, and the setting of its mode, and put something in its place: a link to a file or folder of
+        /// this user's, or a file (as a hard link to one of this user's would be). What is there keeps its mode and is left alone,
+        /// and the create is refused, as FolderRules_ApplyUnderDirectory's are. The library's hook between the two calls puts it there.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.OSX)]
+        [DataRow("per-user, made", "a link to a file")]
+        [DataRow("per-user, made", "a link to a folder")]
+        [DataRow("per-user, made", "a file")]
+        [DataRow("global, made", "a link to a file")]
+        [DataRow("global, made", "a link to a folder")]
+        [DataRow("global, made", "a file")]
+        [DataRow("global, given 1777 again", "a link to a file")]
+        [DataRow("global, given 1777 again", "a link to a folder")]
+        [DataRow("global, given 1777 again", "a file")]
+        public void FolderRules_ReplacedBeforeItsMode_RefusedAndLeftAlone(string lockFolder, string replacement)
+        {
+            const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            string what = lockFolder + ", " + replacement;
+            using (var root = new TestFolder())
+            {
+                string name = (lockFolder.StartsWith("global", StringComparison.Ordinal) ? "Global\\" : "") + NewName();
+                string folder = LockFolderOf(root.Path, name);
+                string file = root.Path + "/file", aside = root.Make("aside");
+                File.WriteAllText(file, "a file of the test's");
+                File.SetUnixFileMode(file, Private);
+                File.SetUnixFileMode(aside, Loose);
+                if (lockFolder == "global, given 1777 again")
+                {
+                    Directory.CreateDirectory(folder);
+                    File.SetUnixFileMode(folder, Loose);
+                }
+
+                int calls = 0;
+                UnixFiles.SettingLockFolderMode = path =>
+                {
+                    if (path != folder)
+                        return;
+                    calls++;
+                    Directory.Delete(path);
+                    if (replacement == "a link to a file")
+                        File.CreateSymbolicLink(path, file);
+                    else if (replacement == "a link to a folder")
+                        Directory.CreateSymbolicLink(path, aside);
+                    else
+                    {
+                        File.WriteAllText(path, "a file in its place");
+                        File.SetUnixFileMode(path, Private);
+                    }
+                };
+                try
+                {
+                    var e = Assert.ThrowsExactly<UnauthorizedAccessException>(() => Make(Plain, name, true, OptionsFor(Plain, root.Path)).Dispose(), what + ": the create");
+                    UnixFiles.SettingLockFolderMode = null;
+                    Console.WriteLine(what + ": " + e.Message);
+
+                    Assert.AreEqual(1, calls, what + ": the hook's calls for the lock folder");
+                    string reason = replacement == "a file" ? "it is not a folder" : "it is a symbolic link";
+                    Assert.AreEqual("SharedMemory will not use " + folder + " for '" + name + "': " + reason + ".", e.Message, what + ": the create's message");
+                    Assert.AreEqual(Private, File.GetUnixFileMode(file), what + ": the mode of the test's file");
+                    Assert.AreEqual(Loose, File.GetUnixFileMode(aside), what + ": the mode of the test's folder");
+                    Assert.AreEqual("a file of the test's", File.ReadAllText(file), what + ": the test's file's contents");
+                    if (replacement == "a file")
+                    {
+                        Assert.AreEqual(Private, File.GetUnixFileMode(folder), what + ": the mode of the file in the lock folder's place");
+                        Assert.AreEqual("a file in its place", File.ReadAllText(folder), what + ": its contents");
+                    }
+                    else
+                        Assert.AreEqual(replacement == "a link to a file" ? file : aside, new FileInfo(folder).LinkTarget, what + ": the link's target");
+                    AssertEntries(aside, new string[0], what + ": the test's folder");
+                    AssertEntries(root.Path, new[] { "aside", "file", Path.GetFileName(folder) }, what + ": the folder");
+                    AssertNoneInVarTmp(name);
+                }
+                finally
+                {
+                    UnixFiles.SettingLockFolderMode = null;
+                    // What the hook put in the lock folder's place goes first: a link to the test's file would dangle once the clean-up
+                    // had deleted the file, and the clean-up would fail on it
+                    if (File.Exists(folder) || new FileInfo(folder).LinkTarget != null)
+                        File.Delete(folder);
+                }
+            }
+        }
+
+        /// <summary>
         /// A folder that does not exist, or a path that is a regular file, throws DirectoryNotFoundException naming the folder and
         /// the name, from a create, an open, an open with an OpenTimeout of 5 s and a create-or-open, at once: within 100 ms, timed
         /// after a first attempt has compiled the path. Nothing is made anywhere: not the folder, no lock folder or lock file beside
-        /// the file, nothing under /var/tmp. A class that makes its events before its buffer names the first event.
+        /// the file, nothing under /var/tmp. Missing_NamesTheBuffer checks the name the message gives.
         /// </summary>
         [TestMethod]
         [OSCondition(OperatingSystems.OSX)]
@@ -324,6 +411,46 @@ namespace SharedMemoryTests
                         options.OpenMode = SharedMemoryOpenMode.CreateOrOpen;
                     bool create = how == "create" || how == "create-or-open";
                     AssertMissing(directory, name, kind + ", " + how, () => Make(kind, name, create, options).Dispose());
+                    AssertNothingMade(root, name);
+                }
+            }
+        }
+
+        /// <summary>
+        /// A folder that does not exist, or a path that is a regular file: the DirectoryNotFoundException names the buffer by the name
+        /// it was given, for every class and each way of opening it, not the event that a class with events makes first.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.OSX)]
+        [DataRow(ReadWrite, "create")]
+        [DataRow(ReadWrite, "open")]
+        [DataRow(ReadWrite, "create-or-open")]
+        [DataRow(IntArray, "create")]
+        [DataRow(IntArray, "open")]
+        [DataRow(IntArray, "create-or-open")]
+        [DataRow(Ring, "create")]
+        [DataRow(Ring, "open")]
+        [DataRow(Ring, "create-or-open")]
+        [DataRow(Locks, "create")]
+        [DataRow(Locks, "open")]
+        [DataRow(Locks, "create-or-open")]
+        [DataRow(Plain, "create")]
+        [DataRow(Plain, "open")]
+        [DataRow(Plain, "create-or-open")]
+        public void Missing_NamesTheBuffer(string kind, string how)
+        {
+            using (var root = new TestFolder())
+            {
+                string name = NewName();
+                foreach (string directory in MissingFolders(root))
+                {
+                    string what = kind + ", " + how + ", " + directory;
+                    SharedMemoryOptions options = OptionsFor(kind, directory);
+                    if (how == "create-or-open")
+                        options.OpenMode = SharedMemoryOpenMode.CreateOrOpen;
+                    var e = Assert.ThrowsExactly<DirectoryNotFoundException>(() => Make(kind, name, how != "open", options).Dispose(), what);
+                    Console.WriteLine(what + ": " + e.Message);
+                    Assert.AreEqual("The folder '" + directory + "/' for shared memory '" + name + "' does not exist or is not a folder.", e.Message, what);
                     AssertNothingMade(root, name);
                 }
             }

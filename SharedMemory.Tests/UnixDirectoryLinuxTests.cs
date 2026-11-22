@@ -511,7 +511,7 @@ namespace SharedMemoryTests
         /// A folder that does not exist, or a path that is a regular file, throws DirectoryNotFoundException naming the folder and
         /// the name, from a create, an open, an open with an OpenTimeout of 5 s and a create-or-open, at once: within 100 ms, timed
         /// after a first attempt has compiled the path. Nothing is made anywhere: not the folder, nothing beside the file, nothing in
-        /// /dev/shm. A class that makes its events before its buffer names the first event.
+        /// /dev/shm. Missing_NamesTheBuffer checks the name the message gives.
         /// </summary>
         [TestMethod]
         [OSCondition(OperatingSystems.Linux)]
@@ -549,6 +549,46 @@ namespace SharedMemoryTests
                         options.OpenMode = SharedMemoryOpenMode.CreateOrOpen;
                     bool create = how == "create" || how == "create-or-open";
                     AssertMissing(directory, name, kind + ", " + how, () => Make(kind, name, create, options).Dispose());
+                    AssertNothingMade(root, name);
+                }
+            }
+        }
+
+        /// <summary>
+        /// A folder that does not exist, or a path that is a regular file: the DirectoryNotFoundException names the buffer by the name
+        /// it was given, for every class and each way of opening it, not the event that a class with events makes first.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Linux)]
+        [DataRow(ReadWrite, "create")]
+        [DataRow(ReadWrite, "open")]
+        [DataRow(ReadWrite, "create-or-open")]
+        [DataRow(IntArray, "create")]
+        [DataRow(IntArray, "open")]
+        [DataRow(IntArray, "create-or-open")]
+        [DataRow(Ring, "create")]
+        [DataRow(Ring, "open")]
+        [DataRow(Ring, "create-or-open")]
+        [DataRow(Locks, "create")]
+        [DataRow(Locks, "open")]
+        [DataRow(Locks, "create-or-open")]
+        [DataRow(Plain, "create")]
+        [DataRow(Plain, "open")]
+        [DataRow(Plain, "create-or-open")]
+        public void Missing_NamesTheBuffer(string kind, string how)
+        {
+            using (var root = new TestFolder())
+            {
+                string name = NewName();
+                foreach (string directory in MissingFolders(root))
+                {
+                    string what = kind + ", " + how + ", " + directory;
+                    SharedMemoryOptions options = OptionsFor(kind, directory);
+                    if (how == "create-or-open")
+                        options.OpenMode = SharedMemoryOpenMode.CreateOrOpen;
+                    var e = Assert.ThrowsExactly<DirectoryNotFoundException>(() => Make(kind, name, how != "open", options).Dispose(), what);
+                    Console.WriteLine(what + ": " + e.Message);
+                    Assert.AreEqual("The folder '" + directory + "/' for shared memory '" + name + "' does not exist or is not a folder.", e.Message, what);
                     AssertNothingMade(root, name);
                 }
             }

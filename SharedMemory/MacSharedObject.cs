@@ -494,6 +494,9 @@ namespace SharedMemory
             {
                 if (Mkdir(path, mode) == 0)
                 {
+                    Action<string> setting = UnixFiles.SettingLockFolderMode;
+                    if (setting != null)
+                        setting(path);
                     if (Chmod(path, mode) != 0)
                         throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
                 }
@@ -525,6 +528,9 @@ namespace SharedMemory
                 {
                     // This user's: in /var/tmp, which is sticky, only this user or root can rename or replace it, so the path still names the folder lstat
                     // saw. Under another root that holds while nobody else can write the root, or it is sticky too.
+                    Action<string> setting = UnixFiles.SettingLockFolderMode;
+                    if (setting != null)
+                        setting(path);
                     if (Chmod(path, GlobalFolder) != 0)
                         throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
                     repaired = true;

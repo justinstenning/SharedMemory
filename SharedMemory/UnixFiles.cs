@@ -73,6 +73,13 @@ namespace SharedMemory
         /// </summary>
         internal const string LockRoot = "/var/tmp/";
 
+        /// <summary>
+        /// For the tests alone: the macOS backend calls it with a lock folder's path, without its trailing slash, after <c>mkdir</c> has made the folder
+        /// or <c>lstat</c> has found a global one of this user's at another mode, and before it sets the folder's mode. Null outside the tests. Here
+        /// rather than in the backend, so that the tests compile against every build.
+        /// </summary>
+        internal static Action<string> SettingLockFolderMode;
+
         const string GlobalScope = "Global\\";
         const string LocalScope = "Local\\";
         const string Base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
