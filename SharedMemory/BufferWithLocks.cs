@@ -218,7 +218,7 @@ namespace SharedMemory
         /// </remarks>
         public bool TryAcquireReadLock(TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
         {
-            throw new NotImplementedException();
+            return TryAcquire(_readEvent, _writeEvent, timeout, cancellationToken);
         }
 
         /// <summary>
@@ -246,8 +246,89 @@ namespace SharedMemory
         /// </remarks>
         public bool TryAcquireWriteLock(TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
         {
-            throw new NotImplementedException();
+            return TryAcquire(_writeEvent, _readEvent, timeout, cancellationToken);
         }
+
+        /// <summary>
+        /// The two TryAcquire calls: waits at <paramref name="gate"/>, then closes <paramref name="other"/>. The timeout and the token
+        /// are checked first, as the ring's Try calls check them, then whether this instance is open.
+        /// </summary>
+        private bool TryAcquire(NamedEvent gate, NamedEvent other, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsOpen)
+                throw new ObjectDisposedException(Name);
+
+            // Without a token that can be cancelled, one wait, as AcquireReadLock and AcquireWriteLock wait
+            if (!cancellationToken.CanBeCanceled)
+            {
+                if (!gate.WaitOne(milliseconds))
+                    return false;
+                other.Reset();
+                return true;
+            }
+
+            if (!WaitInSlices(gate, milliseconds, cancellationToken))
+                return false;
+            try
+            {
+                other.Reset();
+            }
+            catch (ObjectDisposedException)
+            {
+                throw new ObjectDisposedException(Name);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Waits at <paramref name="gate"/> for at most <see cref="WaitSlice"/> ms at a time until the deadline, with a last look at
+        /// it, so that a cancel or a Close on another thread is seen within one slice: a cancel cannot wake the gate's sleepers, which
+        /// on Linux and macOS are every process's waiters on one shared word.
+        /// </summary>
+        /// <returns>true once the gate let the call through; false at the deadline.</returns>
+        /// <exception cref="OperationCanceledException">The token was cancelled by the end of a slice.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed by the end of a slice, or disposed during one.</exception>
+        private bool WaitInSlices(NamedEvent gate, int timeout, CancellationToken cancellationToken)
+        {
+            long deadline = timeout > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() + timeout * System.Diagnostics.Stopwatch.Frequency / 1000 : 0;
+            for (; ; )
+            {
+                int wait;
+                if (timeout == Timeout.Infinite)
+                    wait = WaitSlice;
+                else if (timeout == 0)
+                    wait = 0;
+                else
+                {
+                    long left = deadline - System.Diagnostics.Stopwatch.GetTimestamp();
+                    // Rounded up, so that the last slice ends at the deadline, not before it; after it, the last look
+                    long leftMs = left <= 0 ? 0 : (left * 1000 + System.Diagnostics.Stopwatch.Frequency - 1) / System.Diagnostics.Stopwatch.Frequency;
+                    wait = leftMs < WaitSlice ? (int)leftMs : WaitSlice;
+                }
+
+                try
+                {
+                    if (gate.WaitOne(wait))
+                        return true;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Dispose on another thread disposed the event
+                    throw new ObjectDisposedException(Name);
+                }
+                if (wait == 0)
+                    return false;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsOpen)
+                    throw new ObjectDisposedException(Name);
+            }
+        }
+
+        // The longest wait a TryAcquire call with a token asks for before it looks at the token again, the ring's slice. Where the
+        // system timer is coarser, as on Windows (about 15.6 ms by default), the wait lasts a tick.
+        private const int WaitSlice = 10;
 #endif
 
         #endregion
