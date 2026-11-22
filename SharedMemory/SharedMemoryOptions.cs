@@ -58,7 +58,7 @@ namespace SharedMemory
     /// options object afterwards changes nothing about the instances already made with it, so one object can serve several
     /// constructors.</para>
     /// <para>The defaults give what the constructors without options do: <see cref="OpenMode"/> is
-    /// <see cref="SharedMemoryOpenMode.CreateNew"/> and <see cref="OpenTimeout"/> is null.</para>
+    /// <see cref="SharedMemoryOpenMode.CreateNew"/>, and <see cref="OpenTimeout"/> and <see cref="UnixDirectory"/> are null.</para>
     /// </remarks>
     public class SharedMemoryOptions
     {
@@ -112,8 +112,8 @@ namespace SharedMemory
         /// The folder that holds the buffer's files on Linux, in place of /dev/shm: the buffer's own file, the temporary file a
         /// create writes first, and its events' files, under the names they have in /dev/shm. On macOS it holds the lock folders,
         /// in place of /var/tmp: the lock files that name the buffer's and its events' memory go in its .SharedMemory-uid{uid}
-        /// or .SharedMemory-global folder. The default, null, keeps /dev/shm and /var/tmp. Two processes share a buffer only when
-        /// both give the same folder, or both give none.
+        /// or .SharedMemory-global folder. The default, null, keeps /dev/shm and /var/tmp. On Linux and macOS, two processes share a
+        /// buffer only when both give the same folder, or both give none.
         /// </summary>
         /// <remarks>
         /// <para>The value must be an absolute path: it starts with <c>/</c> and holds no NUL character. Anything else, the empty
@@ -123,8 +123,8 @@ namespace SharedMemory
         /// folder, makes the constructor throw <see cref="System.IO.DirectoryNotFoundException"/> at once, whatever
         /// <see cref="OpenTimeout"/> says. The folder is looked at each time a buffer or an event is created or opened, so one
         /// mounted after a failed attempt is used by the next constructor. On macOS the lock folders inside it are made, and
-        /// checked, as under /var/tmp. Any file system works, but on Linux the files are the buffers' memory, so a memory-backed
-        /// one (tmpfs) keeps them off disk.</para>
+        /// checked, as under /var/tmp. On Linux the files are the buffers' memory, so a memory-backed file system (tmpfs) keeps them
+        /// off disk. The file system must support hard links, <c>flock</c> and shared mappings.</para>
         /// <para>Windows checks the value and otherwise ignores it.</para>
         /// </remarks>
         public string UnixDirectory { get; set; }

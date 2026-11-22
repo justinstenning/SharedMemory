@@ -33,19 +33,19 @@ namespace SharedMemory
     /// circular buffers, and on Linux and macOS the folder of its files.
     /// </summary>
     /// <remarks>
-    /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything. Changing an
-    /// options object afterwards changes nothing about the instances already made with it, so one object can serve several
+    /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything, but for
+    /// <see cref="BufferNodeCount"/>, which the owner's circular buffers check as it creates them. Changing an options object afterwards changes nothing about the instances already made with it, so one object can serve several
     /// constructors. The defaults give what the constructors without options do.</para>
     /// <para>Only the channel's owner, the first instance on it, uses <see cref="BufferCapacity"/> and <see cref="BufferNodeCount"/>:
-    /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>, and they meet only when both give the same
-    /// folder.</para>
+    /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>: on Linux and macOS they meet only when both
+    /// give the same folder, or both give none.</para>
     /// </remarks>
     public class RpcBufferOptions
     {
         /// <summary>
-        /// Owner only: the size in bytes of each node of the channel's two circular buffers, from 256 bytes to 1 MB (1,048,576
-        /// bytes). Messages are split into packets that fit it, each with a header of 32 bytes. The default is 50,000. An opener
-        /// takes its owner's.
+        /// The size in bytes of each node of the channel's two circular buffers, from 256 bytes to 1 MB (1,048,576 bytes). Messages
+        /// are split into packets that fit it, each with a header of 32 bytes. The default is 50,000. Every end checks the range,
+        /// but only the owner's value is used: an opener takes its owner's.
         /// </summary>
         public int BufferCapacity { get; set; } = 50000;
 
@@ -58,8 +58,8 @@ namespace SharedMemory
         /// <summary>
         /// The folder that holds the channel's files on Linux, in place of /dev/shm: its election file, and its two circular
         /// buffers' files and their events', under the names they have in /dev/shm. On macOS it holds the lock folders, in place
-        /// of /var/tmp. The default, null, keeps /dev/shm and /var/tmp. The two ends of a channel meet only when both give the
-        /// same folder, or both give none: an end with a folder and an end without one are on two channels, and each is the
+        /// of /var/tmp. The default, null, keeps /dev/shm and /var/tmp. On Linux and macOS, the two ends of a channel meet only when
+        /// both give the same folder, or both give none: an end with a folder and an end without one are on two channels, and each is the
         /// owner of its own.
         /// </summary>
         /// <remarks>

@@ -292,9 +292,14 @@ namespace SharedMemory
         /// <param name="name">The name of the shared memory to be created</param>
         /// <param name="nodeCount">The number of nodes within the circular linked-list (minimum of 2). The buffer holds at most <paramref name="nodeCount"/> - 1 unread items.</param>
         /// <param name="nodeBufferSize">The buffer size per node in bytes (minimum of 1).</param>
-        /// <param name="options">The open mode, and the waits of an open. With the default options, this creates the buffer as
+        /// <param name="options">The open mode, the waits of an open, and on Linux and macOS the folder of the buffer's files.
+        /// With the default options, this creates the buffer as
         /// <see cref="CircularBuffer(string, int, int)"/> does.</param>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="nodeCount"/> is less than 2, or <paramref name="nodeBufferSize"/> is
         /// less than 1. -or- An option is out of range: see <see cref="SharedMemoryOptions"/>.</exception>
         /// <remarks>With <see cref="SharedMemoryOpenMode.CreateOrOpen"/>, if the name is already in use, this opens the circular buffer there,
@@ -334,12 +339,17 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name of an existing <see cref="CircularBuffer"/> previously created with <see cref="SharedBuffer.IsOwnerOfSharedMemory"/>=true</param>
         /// <param name="options">The waits of the open: <see cref="SharedMemoryOptions.OpenTimeout"/>, and on .NET Framework 4 and later
-        /// <c>OpenCancellationToken</c>. <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
+        /// <c>OpenCancellationToken</c>; and on Linux and macOS the folder it looks in, <see cref="SharedMemoryOptions.UnixDirectory"/>.
+        /// <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
         /// default options, this opens the buffer as <see cref="CircularBuffer(string)"/> does.</param>
         /// <remarks>With an <see cref="SharedMemoryOptions.OpenTimeout"/>, this waits within it for the name to appear and for the owner
         /// to finish creating the buffer, a buffer created by SharedMemory 2.3.x or earlier included; without one, a missing name throws
         /// at once, and the owner is waited for as <see cref="CircularBuffer(string)"/> waits.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException">An option is out of range: see <see cref="SharedMemoryOptions"/>.</exception>
         /// <exception cref="System.IO.FileNotFoundException">The name does not exist, or did not appear within the open timeout.</exception>
         /// <exception cref="InvalidOperationException">The buffer is not ready: its owner had not finished creating it after 1 s, or within

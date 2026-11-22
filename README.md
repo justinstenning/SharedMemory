@@ -256,7 +256,7 @@ Version 2.4.0 adds Linux and macOS through a new `net10.0` build, so to use the 
 | macOS 14.4 or later on Intel | The `net10.0` build, but not tested |
 | Anything else | `PlatformNotSupportedException` |
 
-The Linux tests have run on glibc-based distributions such as Ubuntu. Alpine and other musl-based distributions haven't been tested yet.
+The Linux tests have run on glibc-based distributions such as Ubuntu, and on Alpine (x64), which uses musl.
 
 macOS versions before 14.4 don't have the system calls the library waits with (`os_sync_wait_on_address` and the calls that go with it). There, every class that waits throws `PlatformNotSupportedException` naming the missing calls, and that's every class in the library except your own subclasses of `SharedBuffer`.
 
@@ -279,6 +279,45 @@ The library reserves a buffer's full size when it creates it, so if `/dev/shm` d
 On macOS, each buffer and event is a POSIX shared memory object (`shm_open`). macOS has no way to list those, so the library keeps a small lock file for each one, in `/var/tmp/.SharedMemory-uid{uid}/` for your own names and in `/var/tmp/.SharedMemory-global/` for `Global\` names. A lock file is named after its buffer, followed by `~` and a hash. The hash is there because the macOS file system ignores case. Without it, `TEST` and `test` would collide, though on Windows and Linux they're two different buffers.
 
 An `RpcBuffer` channel uses seven of these names. Its two buffers, `{name}_Owner_SharedMemory_MMF` and `{name}_Opener_SharedMemory_MMF`, have two events each. Only the channel's owner holds the seventh, `{name}SharedMemory_OwnerMutex`, and while it does, the next `RpcBuffer` on the channel becomes the opener. On Linux that one is an empty file, `SharedMemory.u{uid}.{name}SharedMemory_OwnerMutex`. On macOS each of the seven has a lock file, as any buffer does.
+
+### Choosing the folder
+
+`SharedMemoryOptions.UnixDirectory` moves a buffer's files to a folder you choose, and `CircularBufferOptions` has it too:
+
+```csharp
+var options = new SharedMemoryOptions { UnixDirectory = "/srv/shm" };
+using var buffer = new BufferReadWrite("MyBuffer", 1024, options);
+```
+
+ * On Linux, the buffer's file and its events' files go in that folder instead of `/dev/shm`, under the same names.
+ * On macOS, the lock folders go there instead of `/var/tmp`, as `/srv/shm/.SharedMemory-uid{uid}/` and `/srv/shm/.SharedMemory-global/`. The memory is still a POSIX shared memory object.
+ * On Windows, the library checks the value and then ignores it, so the same code runs there.
+
+On Linux and macOS, every process that uses a buffer has to give the same folder. A process that gives another folder, or none, won't find the buffer, and if it creates the name, it gets a separate buffer.
+
+The value has to be an absolute path, one that starts with `/`. Anything else throws `ArgumentException`, on every OS. The library never creates the folder. If it doesn't exist, or isn't a folder, the constructor throws `DirectoryNotFoundException` straight away, even with `OpenTimeout` set. To look for a buffer in the folder, pass the same options to `SharedBuffer.TryGetInfo(name, options, out info)`.
+
+On Linux the files in the folder are the buffers' memory, so put the folder on a memory-backed file system (tmpfs). On macOS, don't put it under `/tmp`. macOS deletes files there whose times are all more than 3 days old, even lock files that are in use.
+
+The library doesn't check who owns the folder or who can write to it. Anyone who can write to it can remove or rename the files the library keeps there, and then other processes no longer find those buffers, so make it writable only by the users that share them.
+
+An `RpcBuffer` takes the folder in an `RpcBufferOptions`, which also holds the channel's sizes, `BufferCapacity` and `BufferNodeCount`. Each kind of handler has a constructor that takes options, and so does an end with no handler:
+
+```csharp
+var options = new RpcBufferOptions { UnixDirectory = "/srv/shm" };
+using var calculator = new RpcBuffer("MyCalculator", (msgId, payload) =>
+{
+    return BitConverter.GetBytes(payload[0] + payload[1]);
+}, options);
+```
+
+The caller joins with `new RpcBuffer("MyCalculator", options)`. On Linux and macOS, both ends have to give the same folder. An end with a folder and an end without one are on two different channels, and each becomes the owner of its own.
+
+### Sharing between containers
+
+Two containers can share buffers through a folder that both of them mount. Make a folder on a tmpfs on the host, mount it into both containers at the same path, such as `/srv/shm`, and set `UnixDirectory` to that path in both programs. The buffers then stay out of each container's own `/dev/shm`, which Docker and Podman limit to 64 MB by default.
+
+Each buffer belongs to a user, so the processes in both containers have to run as the same user: the same uid in the containers and on the host. A process with another uid can't open your buffers. Unprefixed and `Local\` names are its own, so it gets `FileNotFoundException` for yours, and a `Global\` name gives it `UnauthorizedAccessException`, because only the user who created a buffer can read or write its files.
 
 ### When a process ends
 
@@ -321,7 +360,7 @@ macOS 12 and later do something similar. There, launchd removes a user's shared 
 
 ### Another user's lock folder on macOS
 
-The first time you create a buffer with an unprefixed or `Local\` name, the library creates the folder `/var/tmp/.SharedMemory-uid{uid}`, which only you can read. Anyone can write to `/var/tmp`, so another local user could create that folder before you do. The library won't use a folder that belongs to someone else, so from then on every unprefixed or `Local\` name you use throws `UnauthorizedAccessException`, until an administrator deletes the folder.
+The first time you create a buffer with an unprefixed or `Local\` name, the library creates the folder `/var/tmp/.SharedMemory-uid{uid}`, which only you can read. Anyone can write to `/var/tmp`, so another local user could create that folder before you do. The library won't use a folder that belongs to someone else, so from then on every unprefixed or `Local\` name you use throws `UnauthorizedAccessException`, until an administrator deletes the folder. Under a `UnixDirectory` that other users can't write to, no other user, short of an administrator, can create the folder before you do.
 
 ### Speed
 

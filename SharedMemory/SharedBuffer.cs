@@ -253,7 +253,7 @@ namespace SharedMemory
         /// <param name="ownsSharedMemory">true to create the shared memory, which with <see cref="SharedMemoryOpenMode.CreateOrOpen"/>
         /// may open the buffer already there instead; false to open an existing one, which ignores <see cref="SharedMemoryOptions.OpenMode"/>.</param>
         /// <param name="options">How <see cref="Open"/> creates or opens the buffer: the open mode, how long it waits, and on .NET Framework 4
-        /// and later the token that cancels the wait. Read once, here.</param>
+        /// and later the token that cancels the wait; and on Linux and macOS the folder of its files. Read once, here.</param>
         /// <remarks>
         /// <para>The constructor checks its arguments and the options, and creates and opens nothing; the subclass calls <see cref="Open"/>.</para>
         /// <para>The shared memory layout on 32-bit and 64-bit is:<br />
@@ -264,6 +264,8 @@ namespace SharedMemory
         /// </para>
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="ownsSharedMemory"/> is true and <paramref name="bufferSize"/> is
         /// not larger than zero. -or- <see cref="SharedMemoryOptions.OpenMode"/> is not a <see cref="SharedMemoryOpenMode"/> value, or
         /// <see cref="SharedMemoryOptions.OpenTimeout"/> is below zero other than <c>Timeout.InfiniteTimeSpan</c>, or above
@@ -330,6 +332,8 @@ namespace SharedMemory
         /// with <see cref="SharedMemoryOpenMode.CreateNew"/>.</exception>
         /// <exception cref="System.IO.FileNotFoundException">If trying to open a new shared memory buffer that does not exist as a consumer of existing buffer.
         /// With <see cref="SharedMemoryOptions.OpenTimeout"/>, the name did not appear within it.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that the options' <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="System.ArgumentOutOfRangeException">If trying to create a new shared memory buffer with a size larger than the logical addressable space.</exception>
         /// <exception cref="System.InvalidOperationException">A read or write on the earlier mapping of this instance is still running, for example on another thread or in the callback that calls Open.
         /// -or- Opening: the buffer is not ready, because its owner had not finished creating it after 1 s, or within

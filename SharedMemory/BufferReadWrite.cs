@@ -58,9 +58,14 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name of the shared memory to create</param>
         /// <param name="bufferSize">The size of the buffer</param>
-        /// <param name="options">The open mode, and the waits of an open. With the default options, this creates the buffer as
+        /// <param name="options">The open mode, the waits of an open, and on Linux and macOS the folder of the buffer's files.
+        /// With the default options, this creates the buffer as
         /// <see cref="BufferReadWrite(string, int)"/> does.</param>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferSize"/> is not larger than zero. -or- An option is out of
         /// range: see <see cref="SharedMemoryOptions"/>.</exception>
         /// <remarks>With <see cref="SharedMemoryOpenMode.CreateOrOpen"/>, if the name is already in use, this opens the buffer there,
@@ -107,11 +112,16 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name of the shared memory to open</param>
         /// <param name="options">The waits of the open: <see cref="SharedMemoryOptions.OpenTimeout"/>, and on .NET Framework 4 and later
-        /// <c>OpenCancellationToken</c>. <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
+        /// <c>OpenCancellationToken</c>; and on Linux and macOS the folder it looks in, <see cref="SharedMemoryOptions.UnixDirectory"/>.
+        /// <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
         /// default options, this opens the buffer as <see cref="BufferReadWrite(string)"/> does.</param>
         /// <remarks>With an <see cref="SharedMemoryOptions.OpenTimeout"/>, this waits within it for the name to appear and for the owner
         /// to finish creating the buffer; without one, a missing name throws at once, and the owner is waited for up to 1 s.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException">An option is out of range: see <see cref="SharedMemoryOptions"/>.</exception>
         /// <exception cref="System.IO.FileNotFoundException">The name does not exist, or did not appear within the open timeout.</exception>
         /// <exception cref="InvalidOperationException">The buffer is not ready: its owner had not finished creating it after 1 s, or within

@@ -100,10 +100,14 @@ namespace SharedMemory
         /// <param name="ownsSharedMemory">true to create the shared memory, which with <see cref="SharedMemoryOpenMode.CreateOrOpen"/>
         /// may open the buffer already there instead; false to open an existing one, which ignores <see cref="SharedMemoryOptions.OpenMode"/>.</param>
         /// <param name="options">How <see cref="SharedBuffer.Open"/> creates or opens the buffer: the open mode, how long it waits, and on
-        /// .NET Framework 4 and later the token that cancels the wait. Read once, here.</param>
+        /// .NET Framework 4 and later the token that cancels the wait; and on Linux and macOS the folder of its files. Read once, here.</param>
         /// <remarks>The constructor checks the options, and on Linux and macOS looks at the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
         /// names, before it makes the buffer's two events. It creates and opens no shared memory; the subclass calls <see cref="SharedBuffer.Open"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="ownsSharedMemory"/> is true and <paramref name="bufferSize"/> is
         /// not larger than zero. -or- <see cref="SharedMemoryOptions.OpenMode"/> is not a <see cref="SharedMemoryOpenMode"/> value, or
         /// <see cref="SharedMemoryOptions.OpenTimeout"/> is below zero other than <c>Timeout.InfiniteTimeSpan</c>, or above

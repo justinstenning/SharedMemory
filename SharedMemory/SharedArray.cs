@@ -96,9 +96,14 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name of the shared memory array to be created.</param>
         /// <param name="length">The number of elements to make room for within the shared memory array.</param>
-        /// <param name="options">The open mode, and the waits of an open. With the default options, this creates the array as
+        /// <param name="options">The open mode, the waits of an open, and on Linux and macOS the folder of the array's files.
+        /// With the default options, this creates the array as
         /// <see cref="SharedArray{T}(string, int)"/> does.</param>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> elements of <typeparamref name="T"/> take more than
         /// <see cref="Int32.MaxValue"/> bytes -or- <paramref name="length"/> is less than 1. -or- An option is out of range: see
         /// <see cref="SharedMemoryOptions"/>.</exception>
@@ -160,11 +165,16 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name of the shared memory array to open.</param>
         /// <param name="options">The waits of the open: <see cref="SharedMemoryOptions.OpenTimeout"/>, and on .NET Framework 4 and later
-        /// <c>OpenCancellationToken</c>. <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
+        /// <c>OpenCancellationToken</c>; and on Linux and macOS the folder it looks in, <see cref="SharedMemoryOptions.UnixDirectory"/>.
+        /// <see cref="SharedMemoryOptions.OpenMode"/> is ignored. With the
         /// default options, this opens the array as <see cref="SharedArray{T}(string)"/> does.</param>
         /// <remarks>With an <see cref="SharedMemoryOptions.OpenTimeout"/>, this waits within it for the name to appear and for the owner
         /// to finish creating the array; without one, a missing name throws at once, and the owner is waited for up to 1 s.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="ArgumentOutOfRangeException">If the shared memory location specified by <paramref name="name"/> does not have a
         /// <see cref="SharedBuffer.BufferSize"/> that is evenly divisible by the size of <typeparamref name="T"/>. -or- An option is out of
         /// range: see <see cref="SharedMemoryOptions"/>.</exception>

@@ -807,7 +807,7 @@ namespace SharedMemory
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made.</param>
+        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -838,7 +838,7 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made.</param>
+        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -869,7 +869,7 @@ namespace SharedMemory
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made.</param>
+        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -900,7 +900,7 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made.</param>
+        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -930,7 +930,7 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made.</param>
+        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
