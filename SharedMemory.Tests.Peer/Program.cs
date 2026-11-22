@@ -120,6 +120,13 @@ namespace SharedMemoryTests.Peer
                     var stamped = new Stamped[Number(args[1])];
                     ReadWrite().Read<Stamped>(new Span<Stamped>(stamped));
                     return Stamped.Describe(stamped);
+                case "arraywritestamped":
+                    StampedArray().Write(new ReadOnlySpan<Stamped>(Stamped.Series(Number(args[1]), Number(args[2]))), Number(args[3]));
+                    return null;
+                case "arraycopystamped":
+                    var copied = new Stamped[Number(args[1])];
+                    StampedArray().CopyTo(new Span<Stamped>(copied), Number(args[2]));
+                    return Stamped.Describe(copied);
 #endif
                 case "lock":
                     if (!(args[1] == "read" ? Locks().AcquireReadLock(5000) : Locks().AcquireWriteLock(5000)))
@@ -199,6 +206,7 @@ namespace SharedMemoryTests.Peer
                 case "readwrite": return new BufferReadWrite(name);
                 case "circular": return new CircularBuffer(name);
                 case "array": return new SharedArray<int>(name);
+                case "stampedarray": return new SharedArray<Stamped>(name);
                 default: throw new ArgumentException("Unknown buffer kind: " + kind);
             }
         }
@@ -286,6 +294,14 @@ namespace SharedMemoryTests.Peer
             var native = typeof(FastStructure<Stamped>).GetField("UsesNativeCopy", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
             string copy = native == null ? "unknown" : (bool)native.GetValue(null) ? "as a block" : "field by field";
             return System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit, copies Stamped " + copy;
+        }
+
+        static SharedArray<Stamped> StampedArray()
+        {
+            var array = Held() as SharedArray<Stamped>;
+            if (array == null)
+                throw new InvalidOperationException("The buffer is not a SharedArray<Stamped>.");
+            return array;
         }
 
         static BufferWithLocks Locks()

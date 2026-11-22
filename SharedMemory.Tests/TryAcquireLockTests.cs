@@ -338,8 +338,19 @@ namespace SharedMemoryTests
                 if (when == "before")
                     source.Dispose();
 
-                var timer = Stopwatch.StartNew();
-                Task<bool> waiting = Start(() => TryAcquire(opener, kind, TimeSpan.FromMilliseconds(300), token));
+                long took = -1;
+                Task<bool> waiting = Start(() =>
+                {
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        return TryAcquire(opener, kind, TimeSpan.FromMilliseconds(300), token);
+                    }
+                    finally
+                    {
+                        took = clock.ElapsedMilliseconds;
+                    }
+                });
                 if (when == "during")
                 {
                     Thread.Sleep(100);
@@ -348,11 +359,11 @@ namespace SharedMemoryTests
                 }
 
                 Assert.IsTrue(Finished(waiting), call + " should return");
-                timer.Stop();
                 Assert.IsFalse(waiting.IsFaulted, call + " threw " + (waiting.Exception == null ? null : waiting.Exception.InnerException));
-                Console.WriteLine("{0} returned {1} after {2} ms", call, waiting.Result, timer.ElapsedMilliseconds);
+                Console.WriteLine("{0} returned {1} after {2} ms", call, waiting.Result, took);
                 Assert.IsFalse(waiting.Result, call);
-                Assert.IsTrue(timer.ElapsedMilliseconds >= 300 - 16, call + " returned after " + timer.ElapsedMilliseconds + " ms");
+                // Its deadline is on the stopwatch, and the upper bound allows a slice and 60 ms, as TimedUpper does
+                Assert.IsTrue(took >= 300 - 1 && took <= 300 + 16 + 60, call + " returned after " + took + " ms");
                 Assert.AreEqual(before, Gates(probe), call + ": the gates after the call");
                 Release(owner, Other(kind));
             }

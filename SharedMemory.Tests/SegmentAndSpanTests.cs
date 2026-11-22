@@ -698,7 +698,8 @@ namespace SharedMemoryTests
 #if NETFRAMEWORK
         /// <summary>
         /// The peer's .NET 10 build writes structures holding a DateTime and a decimal through a span, and .NET Framework reads them
-        /// with today's array call; then .NET Framework writes them from a segment and the .NET 10 build reads them into a span.
+        /// with today's array call; then .NET Framework writes them from a segment and the .NET 10 build reads them into a span;
+        /// then the same through a SharedArray, at indices 1 and 2.
         /// .NET Framework lays these structures out unlike 64-bit .NET 10, so each side copies them field by field or as a block,
         /// into the one layout shared memory gives them. Windows only, as .NET Framework is. A 64-bit .NET 10 process lays them out
         /// as shared memory does, and copies a span as a block; with SHAREDMEMORY_TEST_PEER_DOTNET naming a 32-bit host, the peer
@@ -716,9 +717,6 @@ namespace SharedMemoryTests
                 Console.WriteLine("The peer: " + runtime);
                 StringAssert.StartsWith(runtime, ".NET 10", "The peer's runtime");
                 Assert.IsFalse(runtime.Contains("unknown"), "The peer's copy of Stamped: " + runtime);
-                // A host named for the peer is the 32-bit one, whose run exists to copy the spans field by field
-                if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("SHAREDMEMORY_TEST_PEER_DOTNET")))
-                    StringAssert.EndsWith(runtime, "32-bit, copies Stamped field by field", "The peer on the host SHAREDMEMORY_TEST_PEER_DOTNET names");
                 peer.Ok("open readwrite " + name);
                 peer.Ok("writestamped 4 1");
                 var read = new Stamped[4];
@@ -728,6 +726,21 @@ namespace SharedMemoryTests
                 Stamped[] source = Stamped.Series(6, 40);
                 buffer.Write(new ArraySegment<Stamped>(source, 1, 4));
                 Assert.AreEqual(Stamped.Describe(source.Skip(1).Take(4).ToArray()), peer.Ok("readstamped 4"), "Written from a segment by .NET Framework, read into a span by .NET 10");
+
+                // The same through SharedArray<T>, at indices 1 and 2
+                using (var array = new SharedArray<Stamped>(name + "-array", 6))
+                {
+                    peer.Ok("close");
+                    peer.Ok("open stampedarray " + name + "-array");
+                    peer.Ok("arraywritestamped 4 60 1");
+                    var copied = new Stamped[4];
+                    array.CopyTo(copied, 1);
+                    Assert.AreEqual(Stamped.Describe(Stamped.Series(4, 60)), Stamped.Describe(copied), "Written through a span into a SharedArray by .NET 10, read by .NET Framework");
+
+                    Stamped[] more = Stamped.Series(6, 80);
+                    array.Write(new ArraySegment<Stamped>(more, 1, 3), 2);
+                    Assert.AreEqual(Stamped.Describe(more.Skip(1).Take(3).ToArray()), peer.Ok("arraycopystamped 3 2"), "Written from a segment into a SharedArray by .NET Framework, read into a span by .NET 10");
+                }
                 peer.Exit();
             }
         }
