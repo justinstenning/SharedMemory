@@ -273,6 +273,44 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A cancel or a Close during a wait with a token, and at once a release that opens the gate and ends the slice: the call
+        /// throws for the cancel or the Close, which came first, rather than take the lock, and leaves the other gate as it was.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Read, "Cancel")]
+        [DataRow(Read, "Close")]
+        [DataRow(Write, "Cancel")]
+        [DataRow(Write, "Close")]
+        public void TryAcquire_CancelOrCloseThenTheGateOpens_Throws(string kind, string how)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new BufferReadWrite(name, Size))
+            using (var opener = new BufferReadWrite(name))
+            using (var probe = Probe(name))
+            using (var cancel = new CancellationTokenSource())
+            {
+                string call = Call(kind, Infinite, true);
+                Assert.IsTrue(Acquire(owner, Other(kind)), "The owner's " + Other(kind) + " lock");
+                Task<bool> waiting = Start(() => TryAcquire(opener, kind, Infinite, cancel.Token));
+
+                Thread.Sleep(200);
+                Assert.IsFalse(waiting.IsCompleted, call + " should still be waiting");
+                if (how == "Cancel")
+                    cancel.Cancel();
+                else
+                    opener.Close();
+                Release(owner, Other(kind));
+
+                Assert.IsTrue(Finished(waiting), call + " did not return after the " + how + " and the release");
+                Exception thrown = waiting.Exception == null ? null : waiting.Exception.InnerException;
+                Type expected = how == "Cancel" ? typeof(OperationCanceledException) : typeof(ObjectDisposedException);
+                Assert.IsTrue(thrown != null && thrown.GetType() == expected,
+                    call + " should have thrown " + expected.Name + ", but " + (waiting.IsFaulted ? "threw " + thrown : "returned " + waiting.Result));
+                Assert.AreEqual(BothOpen, Gates(probe), call + ": the gates after the " + how + " and the release");
+            }
+        }
+
+        /// <summary>
         /// The ring's timeout rule, with and without a token: -2 ms, -1.5 ms and Int32.MaxValue + 1 ms throw
         /// <see cref="ArgumentOutOfRangeException"/> for <c>timeout</c> and close no gate; -1 ms (Timeout.InfiniteTimeSpan), 0
         /// and Int32.MaxValue ms are accepted, and get through an open gate.
