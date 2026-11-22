@@ -27,9 +27,11 @@ namespace SharedMemoryTests
         const byte Untouched = 0xEE;
         const int UntouchedInt = unchecked((int)0xEEEEEEEE);
 
-        // A 100 ms call's bounds: from its timeout less a timer tick (Windows' waits can end up to a 15.6 ms tick early) to its
-        // timeout, one slice (up to a tick on Windows) and 60 ms for a slow machine's scheduling
-        const int TimedLower = 100 - 16;
+        // A 100 ms call's bounds. The call's deadline is on the stopwatch, and it returns only once the deadline has passed, so
+        // never before its timeout: 99 ms allows for the stopwatch's milliseconds being truncated. At most its timeout, one slice
+        // (up to a 15.6 ms tick on Windows) and 60 ms for a slow machine's scheduling, the suite's limit for a 100 ms call
+        // (CircularBufferWaitTests.TimedCallLimit)
+        const int TimedLower = 100 - 1;
         const int TimedUpper = 100 + 16 + 60;
         // How soon a call returns that has nothing to wait for, or is cancelled while it waits: one slice of the wait (up to a
         // 15.6 ms tick on Windows), and the rest for scheduling
@@ -717,7 +719,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// TimeSpan.Zero looks once without waiting: a read of an empty ring and a write to a full one each return TimedOut
-        /// within 15 ms, far less than a slice of the wait would take.
+        /// within 15 ms, and the median of 10 calls of each takes under 1 ms, where a call that waited a slice would take 10 ms or
+        /// more.
         /// </summary>
         [TestMethod]
         public void Timeout_Zero_LooksOnce()
@@ -748,9 +751,13 @@ namespace SharedMemoryTests
                     reads.Add(timer.ElapsedTicks * 1000000 / Stopwatch.Frequency);
                 }
 
-                Console.WriteLine("10 writes took {0} to {1} us each, 10 reads {2} to {3} us", writes.Min(), writes.Max(), reads.Min(), reads.Max());
+                writes.Sort();
+                reads.Sort();
+                Console.WriteLine("10 writes took {0} to {1} us each, median {2}; 10 reads {3} to {4} us, median {5}", writes.Min(), writes.Max(), writes[5], reads.Min(), reads.Max(), reads[5]);
                 Assert.IsTrue(writes.Max() < 15000, "The slowest write took " + writes.Max() + " us");
                 Assert.IsTrue(reads.Max() < 15000, "The slowest read took " + reads.Max() + " us");
+                Assert.IsTrue(writes[5] < 1000, "The median write took " + writes[5] + " us");
+                Assert.IsTrue(reads[5] < 1000, "The median read took " + reads[5] + " us");
             }
         }
 
@@ -977,6 +984,7 @@ namespace SharedMemoryTests
                 Task<CircularBufferStatus> waiting = Start(() => opener.TryRead(new byte[NodeSize], out length, Infinite, cancel.Token));
                 Thread.Sleep(200);
                 Assert.IsFalse(waiting.IsCompleted, "The reader here should be waiting");
+                Assert.ThrowsExactly<TimeoutException>(() => peer.ReplyTo("tryread", 100), "The other process's reader should be waiting");
                 cancel.Cancel();
                 Assert.IsTrue(SpinWait.SpinUntil(() => waiting.IsCompleted, 5000), "The reader here did not return once cancelled");
                 Assert.IsInstanceOfType(waiting.Exception == null ? null : waiting.Exception.InnerException, typeof(OperationCanceledException));
@@ -1089,9 +1097,9 @@ namespace SharedMemoryTests
         #region The cost of waiting
 
         /// <summary>
-        /// A TryRead blocked for 5 s on an empty ring, with a token that can be cancelled and never is, uses under 50 ms of the
-        /// process's CPU time. Not on macOS, where the runtime's own threads use 35 to 65 ms in those 5 s while the reader sleeps
-        /// (NamedEventTests.CircularBuffer_ReaderBlockedFor5s_UsesUnder50msOfCpu).
+        /// A TryRead with no timeout, blocked for 5 s on an empty ring with a token that can be cancelled and never is, uses
+        /// under 50 ms of the process's CPU time; an item written then ends it. Not on macOS, where the runtime's own threads use
+        /// 35 to 65 ms in those 5 s while the reader sleeps (NamedEventTests.CircularBuffer_ReaderBlockedFor5s_UsesUnder50msOfCpu).
         /// </summary>
         [TestMethod]
         [OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
@@ -1108,16 +1116,21 @@ namespace SharedMemoryTests
                 ProcessorTime();
                 string settled = WaitForBackgroundCompilation();
 
+                Task<CircularBufferStatus> reading = Start(() => buffer.TryRead(data, out length, Infinite, never.Token));
                 TimeSpan before = ProcessorTime();
                 var watch = Stopwatch.StartNew();
-                CircularBufferStatus status = buffer.TryRead(data, out length, LongTimeout, never.Token);
-                watch.Stop();
+                Thread.Sleep(5000);
                 TimeSpan used = ProcessorTime() - before;
+                watch.Stop();
+                Assert.IsFalse(reading.IsCompleted, "The read should still be waiting");
 
                 Console.WriteLine(settled + "; blocked " + watch.ElapsedMilliseconds + " ms, process CPU time " + used.TotalMilliseconds.ToString("F1") + " ms");
-                Assert.AreEqual(CircularBufferStatus.TimedOut, status);
-                Assert.IsTrue(watch.ElapsedMilliseconds >= 4990, "The read returned after " + watch.ElapsedMilliseconds + " ms");
                 Assert.IsTrue(used.TotalMilliseconds < 50, "The process used " + used.TotalMilliseconds + " ms of CPU time");
+                byte[] item = Pattern(8, 1);
+                Assert.AreEqual(CircularBufferStatus.Ok, buffer.TryWrite(item, TimeSpan.Zero));
+                Assert.IsTrue(Finished(reading), "The read should return the item");
+                Assert.AreEqual(CircularBufferStatus.Ok, reading.Result);
+                CollectionAssert.AreEqual(item, Take(data, length));
             }
         }
 
