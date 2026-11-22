@@ -356,11 +356,12 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates and opens one of an <c>RpcBuffer</c> channel's two rings, which records <paramref name="kind"/> in the layout marker.
-        /// The kind is set before <see cref="SharedBuffer.Open"/> writes it.
+        /// Creates and opens one of an <c>RpcBuffer</c> channel's two rings, which records <paramref name="kind"/> in the layout marker,
+        /// in <paramref name="folder"/>: a folder <see cref="UnixFiles.Folder"/> has checked, or null for the backend's own. The kind is
+        /// set before <see cref="SharedBuffer.Open"/> writes it.
         /// </summary>
-        internal CircularBuffer(string name, int nodeCount, int nodeBufferSize, int kind)
-            : this(name, nodeCount, nodeBufferSize, true, CircularBufferOptions.Defaults)
+        internal CircularBuffer(string name, int nodeCount, int nodeBufferSize, int kind, string folder)
+            : this(name, nodeCount, nodeBufferSize, true, CircularBufferOptions.InFolder(folder))
         {
             _kind = kind;
             Open();

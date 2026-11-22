@@ -140,6 +140,15 @@ namespace SharedMemory
         /// The options of the constructors without options. Never changed.
         /// </summary>
         internal static new readonly CircularBufferOptions Defaults = new CircularBufferOptions();
+
+        /// <summary>
+        /// The options of <paramref name="folder"/> alone, a folder <see cref="UnixFiles.Folder"/> has checked, for an <c>RpcBuffer</c>'s
+        /// rings, which take nothing else from its options: <see cref="Defaults"/> for null.
+        /// </summary>
+        internal static CircularBufferOptions InFolder(string folder)
+        {
+            return folder == null ? Defaults : new CircularBufferOptions { UnixDirectory = folder };
+        }
     }
 
     /// <summary>

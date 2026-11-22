@@ -588,9 +588,13 @@ namespace SharedMemory
     /// <summary>
     /// A simple RPC channel with two ends: the owner, which creates it, and the opener, which joins it
     /// </summary>
-    /// <remarks>A third instance on a channel joins as a second opener, and the two openers compete for each packet the owner sends:
+    /// <remarks>
+    /// <para>A third instance on a channel joins as a second opener, and the two openers compete for each packet the owner sends:
     /// a request from the owner that fits in one packet is answered by one opener or the other, but any other call on the channel
-    /// can fail.</remarks>
+    /// can fail.</para>
+    /// <para>On Linux and macOS the two ends of a channel meet only when both give the same <see cref="RpcBufferOptions.UnixDirectory"/>,
+    /// or both give none.</para>
+    /// </remarks>
     public class RpcBuffer : IDisposable
     {
         // The objects an RpcBuffer finds its other end by. Changing any of them stops this version pairing with the one before it.
@@ -945,14 +949,34 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, RpcBufferOptions options) :
-            this(name, NotImplemented(options))
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount)
         {
         }
 
-        // Not implemented yet: the constructors with options throw before anything is made
-        static int NotImplemented(RpcBufferOptions options)
+        /// <summary>
+        /// The first of the checks of a constructor with options, which all run before anything is made: <paramref name="options"/>
+        /// is not null, and <see cref="RpcBufferOptions.UnixDirectory"/>, read once, is an absolute path. Returns the folder it names,
+        /// ending in <c>/</c> (<see cref="UnixFiles.Folder"/>), or null.
+        /// </summary>
+        static string UnixFolderOf(RpcBufferOptions options)
         {
-            throw new NotImplementedException();
+            if (options == null)
+                throw new ArgumentNullException(nameof(options));
+            return UnixFiles.Folder(options.UnixDirectory);
+        }
+
+        /// <summary>
+        /// The second: <see cref="RpcBufferOptions.BufferCapacity"/>, read once, within today's bounds. The node count is checked where
+        /// today's is, by the owner's rings.
+        /// </summary>
+        static int BufferCapacityOf(RpcBufferOptions options)
+        {
+            int capacity = options.BufferCapacity;
+            if (capacity < 256) // min 256 bytes
+                throw new ArgumentOutOfRangeException(nameof(options), capacity, "BufferCapacity cannot be less than 256 bytes");
+            if (capacity > 1024 * 1024) // max 1MB
+                throw new ArgumentOutOfRangeException(nameof(options), capacity, "BufferCapacity cannot be larger than 1MB");
+            return capacity;
         }
 
         /// <summary>
@@ -973,7 +997,16 @@ namespace SharedMemory
         /// cannot share.</exception>
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
-        public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10)
+        public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount)
+        {
+        }
+
+        /// <summary>
+        /// The constructor that today's and the constructors with options share. <paramref name="unixFolder"/> is the folder that
+        /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's.
+        /// </summary>
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -992,6 +1025,10 @@ namespace SharedMemory
                 throw new ArgumentOutOfRangeException(nameof(protocolVersion), protocolVersion, "is not a value of RpcProtocol");
             }
 
+            // The folder is looked at before the election file, the first thing made, so that a folder that is missing gives a message
+            // naming the channel, not its election file. Nothing on Windows, which ignores the folder
+            NamedMapping.CheckFolder(name, unixFolder);
+
             Statistics = new RpcStatistics();
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
@@ -1009,7 +1046,7 @@ namespace SharedMemory
             if (takeMutex)
                 electionMutex = new Mutex(true, name + ElectionMutexSuffix, out createdNew);
             else
-                createdNew = CreateUnixElectionFile(name + ElectionMutexSuffix);
+                createdNew = CreateUnixElectionFile(name + ElectionMutexSuffix, unixFolder);
 
             if (createdNew && (!takeMutex || electionMutex.WaitOne(500)))
 #else
@@ -1063,13 +1100,14 @@ namespace SharedMemory
                 if (instanceType == InstanceType.Owner)
                 {
                     // Kind 4 in each ring's layout marker
-                    WriteBuffer = new CircularBuffer(name + OwnerWritesSuffix, bufferNodeCount, this.bufferCapacity, LayoutMarker.KindRpcBufferRing);
-                    ReadBuffer = new CircularBuffer(name + OwnerReadsSuffix, bufferNodeCount, this.bufferCapacity, LayoutMarker.KindRpcBufferRing);
+                    WriteBuffer = new CircularBuffer(name + OwnerWritesSuffix, bufferNodeCount, this.bufferCapacity, LayoutMarker.KindRpcBufferRing, unixFolder);
+                    ReadBuffer = new CircularBuffer(name + OwnerReadsSuffix, bufferNodeCount, this.bufferCapacity, LayoutMarker.KindRpcBufferRing, unixFolder);
                 }
                 else
                 {
-                    ReadBuffer = new CircularBuffer(name + OwnerWritesSuffix);
-                    WriteBuffer = new CircularBuffer(name + OwnerReadsSuffix);
+                    // The folder and nothing else, so that the opener waits for its owner as today
+                    ReadBuffer = new CircularBuffer(name + OwnerWritesSuffix, CircularBufferOptions.InFolder(unixFolder));
+                    WriteBuffer = new CircularBuffer(name + OwnerReadsSuffix, CircularBufferOptions.InFolder(unixFolder));
                     this.bufferCapacity = ReadBuffer.NodeBufferSize;
                     this.bufferNodeCount = ReadBuffer.NodeCount;
                 }
@@ -1957,25 +1995,28 @@ namespace SharedMemory
 #if NET10_0_OR_GREATER
         /// <summary>
         /// The election on Linux and macOS: creates the channel's election file, <paramref name="electionName"/>, as a buffer's file is created,
-        /// and holds it if this instance published it.
+        /// in <paramref name="folder"/>, and holds it if this instance published it.
         /// </summary>
+        /// <param name="electionName">The file's name: the channel's, and the election mutex's suffix.</param>
+        /// <param name="folder">The folder of <see cref="RpcBufferOptions.UnixDirectory"/>, ending in <c>/</c>, or null for /dev/shm and
+        /// /var/tmp.</param>
         /// <returns>True if this instance published the file and is the owner; false if another instance holds it, and this one is the opener.</returns>
         /// <remarks>
-        /// <para>The file is the one a buffer named <paramref name="electionName"/> would have: in /dev/shm on Linux, of 0 bytes, and on macOS a lock
-        /// file under /var/tmp naming an object of 1 byte, since an object of 0 bytes cannot be mapped there. So the election follows the buffers'
-        /// rules: <c>Local\X</c> and <c>X</c> are one channel, <c>Global\X</c> is the machine's, names that differ only in case are two channels,
-        /// a long name is cut and hashed, and a file that nobody holds, left by an owner that was killed, is replaced. Nothing in it depends on the
-        /// .NET runtime or on the process's environment, so the two ends of a channel find each other whatever their .NET 10 patch,
-        /// <c>XDG_RUNTIME_DIR</c> or <c>TMPDIR</c>.</para>
+        /// <para>The file is the one a buffer named <paramref name="electionName"/> would have: on Linux in /dev/shm or the folder, of 0 bytes, and
+        /// on macOS a lock file under /var/tmp or the folder naming an object of 1 byte, since an object of 0 bytes cannot be mapped there. So the
+        /// election follows the buffers' rules: <c>Local\X</c> and <c>X</c> are one channel, <c>Global\X</c> is the machine's, names that differ
+        /// only in case are two channels, a long name is cut and hashed, and a file that nobody holds, left by an owner that was killed, is
+        /// replaced. Nothing in it depends on the .NET runtime or on the process's environment, so the two ends of a channel find each other
+        /// whatever their .NET 10 patch, <c>XDG_RUNTIME_DIR</c> or <c>TMPDIR</c>.</para>
         /// <para>Only the owner holds the file: <see cref="Dispose()"/> closes it after the buffers, or else its finaliser or the process's normal
         /// exit does. An opener lets go of it at once, as an opener on Windows closes its handle on the election mutex. The file belongs to the
         /// process rather than to a thread, so an owner disposed on any thread leaves the channel to the next RpcBuffer.</para>
         /// </remarks>
-        bool CreateUnixElectionFile(string electionName)
+        bool CreateUnixElectionFile(string electionName, string folder)
         {
             if (LinuxSharedFile.IsSupported)
             {
-                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(electionName, 0);
+                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(electionName, 0, folder);
                 if (linuxFile == null)
                     return false;
                 linuxFile.CloseAtExit();
@@ -1984,7 +2025,7 @@ namespace SharedMemory
             }
             if (MacSharedObject.IsSupported)
             {
-                MacSharedObject macObject = MacSharedObject.TryCreate(electionName, 1);
+                MacSharedObject macObject = MacSharedObject.TryCreate(electionName, 1, folder);
                 if (macObject == null)
                     return false;
                 macObject.CloseAtExit();

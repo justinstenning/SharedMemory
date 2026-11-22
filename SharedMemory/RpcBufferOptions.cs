@@ -47,21 +47,13 @@ namespace SharedMemory
         /// bytes). Messages are split into packets that fit it, each with a header of 32 bytes. The default is 50,000. An opener
         /// takes its owner's.
         /// </summary>
-        public int BufferCapacity
-        {
-            get { throw new NotImplementedException(); }
-            set { throw new NotImplementedException(); }
-        }
+        public int BufferCapacity { get; set; } = 50000;
 
         /// <summary>
         /// Owner only: the number of nodes in each of the channel's two circular buffers. The default is 10. An owner given fewer
         /// than 2 throws <see cref="ArgumentOutOfRangeException"/>, as its circular buffers refuse them. An opener takes its owner's.
         /// </summary>
-        public int BufferNodeCount
-        {
-            get { throw new NotImplementedException(); }
-            set { throw new NotImplementedException(); }
-        }
+        public int BufferNodeCount { get; set; } = 10;
 
         /// <summary>
         /// The folder that holds the channel's files on Linux, in place of /dev/shm: its election file, and its two circular
@@ -81,10 +73,6 @@ namespace SharedMemory
         /// constructor.</para>
         /// <para>Windows checks the value and otherwise ignores it.</para>
         /// </remarks>
-        public string UnixDirectory
-        {
-            get { throw new NotImplementedException(); }
-            set { throw new NotImplementedException(); }
-        }
+        public string UnixDirectory { get; set; }
     }
 }
