@@ -208,7 +208,8 @@ namespace SharedMemory
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, even with the
         /// gate open, or while it waited. The write gate is left as it was.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed. With a token that can be cancelled, also when another thread
-        /// closes it while the call waits.</exception>
+        /// closes it while the call waits. Without one, also when another thread disposes it while the call waits and a release then
+        /// lets the call through, as with <see cref="AcquireReadLock"/> and <see cref="AcquireWriteLock"/>.</exception>
         /// <remarks>
         /// <para>Every instance of the buffer, in every process, shares the two gates, and the locks are gates, not exclusive locks: see
         /// <see cref="BufferWithLocks"/>.</para>
@@ -236,7 +237,8 @@ namespace SharedMemory
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, even with the
         /// gate open, or while it waited. The read gate is left as it was.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed. With a token that can be cancelled, also when another thread
-        /// closes it while the call waits.</exception>
+        /// closes it while the call waits. Without one, also when another thread disposes it while the call waits and a release then
+        /// lets the call through, as with <see cref="AcquireReadLock"/> and <see cref="AcquireWriteLock"/>.</exception>
         /// <remarks>
         /// <para>Every instance of the buffer, in every process, shares the two gates, and the locks are gates, not exclusive locks: a
         /// second writer still gets through (see <see cref="BufferWithLocks"/>).</para>

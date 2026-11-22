@@ -269,7 +269,7 @@ namespace SharedMemory
         /// <param name="startIndex">The zero-based index of the shared memory array element to begin writing to.</param>
         /// <exception cref="ArgumentNullException"><paramref name="source"/>'s array is null, as in a default segment.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the segment's count + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
-        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock, from <see cref="BufferWithLocks.AcquireReadLock"/> or <see cref="BufferWithLocks.TryAcquireReadLock"/> in any process, kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Write(ArraySegment<T> source, int startIndex = 0)
         {
@@ -291,7 +291,7 @@ namespace SharedMemory
         /// <param name="source">The elements to copy.</param>
         /// <param name="startIndex">The zero-based index of the shared memory array element to begin writing to.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the span's length + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
-        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock, from <see cref="BufferWithLocks.AcquireReadLock"/> or <see cref="BufferWithLocks.TryAcquireReadLock"/> in any process, kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Write(ReadOnlySpan<T> source, int startIndex = 0)
         {
@@ -350,7 +350,7 @@ namespace SharedMemory
         /// <param name="startIndex">The zero-based index of the shared memory array element to begin reading from.</param>
         /// <exception cref="ArgumentNullException"><paramref name="destination"/>'s array is null, as in a default segment.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the segment's count + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
-        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock, from <see cref="BufferWithLocks.AcquireWriteLock"/> or <see cref="BufferWithLocks.TryAcquireWriteLock"/> in any process, kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
         public void CopyTo(ArraySegment<T> destination, int startIndex = 0)
@@ -373,7 +373,7 @@ namespace SharedMemory
         /// <param name="destination">Where to put the elements: as many as it holds.</param>
         /// <param name="startIndex">The zero-based index of the shared memory array element to begin reading from.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the span's length + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
-        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock, from <see cref="BufferWithLocks.AcquireWriteLock"/> or <see cref="BufferWithLocks.TryAcquireWriteLock"/> in any process, kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
         public void CopyTo(Span<T> destination, int startIndex = 0)

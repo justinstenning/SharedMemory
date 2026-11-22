@@ -209,7 +209,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentNullException"><paramref name="source"/>'s array is null, as in a default segment.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The segment's elements run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock, from <see cref="BufferWithLocks.AcquireReadLock"/> or <see cref="BufferWithLocks.TryAcquireReadLock"/> in any process, kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Write<T>(ArraySegment<T> source, long bufferPosition = 0)
             where T : struct
@@ -229,7 +229,7 @@ namespace SharedMemory
         /// <param name="bufferPosition">The offset within the buffer region of the shared memory to write to.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The bytes run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock, from <see cref="BufferWithLocks.AcquireReadLock"/> or <see cref="BufferWithLocks.TryAcquireReadLock"/> in any process, kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks>Spans of bytes bind to this call under every C# version: before C# 14, a <see cref="Span{T}"/> argument cannot infer
         /// <c>T</c> for <see cref="Write{T}(ReadOnlySpan{T}, long)"/>.</remarks>
@@ -247,10 +247,12 @@ namespace SharedMemory
         /// <param name="bufferPosition">The offset within the buffer region of the shared memory to write to.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The span's elements run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock, from <see cref="BufferWithLocks.AcquireReadLock"/> or <see cref="BufferWithLocks.TryAcquireReadLock"/> in any process, kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks>Each element is copied in the layout shared memory gives <typeparamref name="T"/>, as the array calls copy it, so that
-        /// a process on another runtime reads the same values.</remarks>
+        /// a process on another runtime reads the same values. Before C# 14, a <see cref="Span{T}"/> argument does not infer
+        /// <typeparamref name="T"/> here: pass a <see cref="ReadOnlySpan{T}"/>, or name <typeparamref name="T"/>, as in
+        /// <c>Write&lt;int&gt;(span)</c>.</remarks>
         public void Write<T>(ReadOnlySpan<T> source, long bufferPosition = 0)
             where T : struct
         {
@@ -330,7 +332,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentNullException"><paramref name="destination"/>'s array is null, as in a default segment.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The segment's elements run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock, from <see cref="BufferWithLocks.AcquireWriteLock"/> or <see cref="BufferWithLocks.TryAcquireWriteLock"/> in any process, kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         public void Read<T>(ArraySegment<T> destination, long bufferPosition = 0)
             where T : struct
@@ -350,7 +352,7 @@ namespace SharedMemory
         /// <param name="bufferPosition">The offset within the buffer region of the shared memory to read from.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The bytes run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock, from <see cref="BufferWithLocks.AcquireWriteLock"/> or <see cref="BufferWithLocks.TryAcquireWriteLock"/> in any process, kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks>Spans of bytes bind to this call under every C# version, as they do to <see cref="Write(ReadOnlySpan{byte}, long)"/>.</remarks>
         public void Read(Span<byte> destination, long bufferPosition = 0)
@@ -367,7 +369,7 @@ namespace SharedMemory
         /// <param name="bufferPosition">The offset within the buffer region of the shared memory to read from.</param>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="bufferPosition"/> is outside the buffer: less than 0, or at or past <see cref="SharedBuffer.BufferSize"/>.</exception>
         /// <exception cref="ArgumentException">The span's elements run past the end of the buffer.</exception>
-        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock, from <see cref="BufferWithLocks.AcquireWriteLock"/> or <see cref="BufferWithLocks.TryAcquireWriteLock"/> in any process, kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
         /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
         /// <remarks>Each element is copied from the layout shared memory gives <typeparamref name="T"/>, as the array calls copy it, so that
         /// it reads the values a process on another runtime wrote.</remarks>
