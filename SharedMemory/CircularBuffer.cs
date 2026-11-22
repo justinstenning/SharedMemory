@@ -1266,7 +1266,9 @@ namespace SharedMemory
         /// <returns><see cref="CircularBufferStatus.Ok"/> once the item is written; <see cref="CircularBufferStatus.TimedOut"/>
         /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
         /// the buffer down, or this instance was closed while the call waited.</returns>
-        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>, where
+        /// <see cref="Write{T}(ref T, int)"/> throws <see cref="ArgumentOutOfRangeException"/>, which derives from
+        /// <see cref="ArgumentException"/>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
         /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>.</exception>
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
@@ -2051,7 +2053,9 @@ namespace SharedMemory
         /// wait: 10 ms, or a tick of the system timer where that is longer (about 15.6 ms on Windows by default). Once the call has
         /// taken an item, it reads it, whatever the token does meanwhile. A read skips empty items, as
         /// <see cref="Read{T}(T[], int, int)"/> does. A destination of length 0 gets <see cref="CircularBufferStatus.TooSmall"/>
-        /// and the next item's length, unless the item holds no whole element.</para>
+        /// and the next item's length when the item holds at least one whole element. An item shorter than one element holds
+        /// none, so it fits any destination, an empty one included: the call returns <see cref="CircularBufferStatus.Ok"/> with a
+        /// length of 0 and takes the item.</para>
         /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which a buffer with one
         /// reader never meets: with more than one reader, a call that has looked at the next item and is paused before it takes it,
         /// while the other readers and the writers go all the way round the buffer, takes the item that is then in that node. If
@@ -2091,7 +2095,10 @@ namespace SharedMemory
         /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
-        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included.</remarks>
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included. A segment of 0 elements gets
+        /// <see cref="CircularBufferStatus.TooSmall"/> and the next item's length when the item holds at least one whole element;
+        /// an item shorter than one element fits any segment, an empty one included, and the call returns
+        /// <see cref="CircularBufferStatus.Ok"/> with a length of 0 and takes the item.</remarks>
         public CircularBufferStatus TryRead<T>(ArraySegment<T> destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
             where T : struct
         {
@@ -2119,7 +2126,9 @@ namespace SharedMemory
         /// item stays in the buffer; <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
         /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
         /// instance was closed while the call waited.</returns>
-        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>.</exception>
+        /// <exception cref="ArgumentException"><typeparamref name="T"/> is bigger than <see cref="NodeBufferSize"/>, where
+        /// <see cref="Read{T}(out T, int)"/> throws <see cref="ArgumentOutOfRangeException"/>, which derives from
+        /// <see cref="ArgumentException"/>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is out of range.</exception>
         /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>.</exception>
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
@@ -2327,7 +2336,10 @@ namespace SharedMemory
         /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <remarks>As <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/>, the one race in which a
-        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included.</remarks>
+        /// <see cref="CircularBufferStatus.TooSmall"/> item is lost included. A span of 0 elements gets
+        /// <see cref="CircularBufferStatus.TooSmall"/> and the next item's length when the item holds at least one whole element;
+        /// an item shorter than one element fits any span, an empty one included, and the call returns
+        /// <see cref="CircularBufferStatus.Ok"/> with a length of 0 and takes the item.</remarks>
         public CircularBufferStatus TryRead<T>(Span<T> destination, out int length, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
             where T : struct
         {
