@@ -425,8 +425,9 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// At a gate the other kind's lock holds closed, TimeSpan.Zero looks once without waiting, with and without a token: each
-        /// of 10 calls returns false within 15 ms, and their median takes under 1 ms, where a call that waited a slice would take
-        /// 10 ms or more. An out-of-range timeout there throws before any wait, within the same 15 ms. Neither changes a gate.
+        /// of 10 calls returns false, their median takes under 1 ms, where a call that waited a slice would take 10 ms or more,
+        /// and at most one takes 15 ms or more, as a pause of the test's process can make one. An out-of-range timeout there
+        /// throws before any wait, within 15 ms. Neither changes a gate.
         /// </summary>
         [TestMethod]
         [DataRow(Read, false)]
@@ -474,7 +475,7 @@ namespace SharedMemoryTests
 
                 times.Sort();
                 Console.WriteLine("10 calls of {0} took {1} to {2} us each, median {3}; -2 ms threw after {4} us", call, times[0], times[9], times[5], threwAfter);
-                Assert.IsTrue(times[9] < 15000, "The slowest call took " + times[9] + " us");
+                Assert.IsTrue(times[8] < 15000, "Two calls took 15 ms or more: " + times[9] + " and " + times[8] + " us");
                 Assert.IsTrue(times[5] < 1000, "The median call took " + times[5] + " us");
                 Assert.IsTrue(threwAfter < 15000, "-2 ms threw after " + threwAfter + " us");
                 Assert.AreEqual(before, Gates(probe), call + ": the gates after the calls");

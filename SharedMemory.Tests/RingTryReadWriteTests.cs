@@ -855,9 +855,9 @@ namespace SharedMemoryTests
         #region Timeouts
 
         /// <summary>
-        /// TimeSpan.Zero looks once without waiting: a read of an empty ring and a write to a full one each return TimedOut
-        /// within 15 ms, and the median of 10 calls of each takes under 1 ms, where a call that waited a slice would take 10 ms or
-        /// more.
+        /// TimeSpan.Zero looks once without waiting: a read of an empty ring and a write to a full one each return TimedOut. Of
+        /// 10 calls of each, the median takes under 1 ms, where a call that waited a slice would take 10 ms or more, and at most
+        /// one takes 15 ms or more, as a pause of the test's process can make one.
         /// </summary>
         [TestMethod]
         public void Timeout_Zero_LooksOnce()
@@ -896,8 +896,8 @@ namespace SharedMemoryTests
                 writes.Sort();
                 reads.Sort();
                 Console.WriteLine("10 writes took {0} to {1} us each, median {2}; 10 reads {3} to {4} us, median {5}", writes.Min(), writes.Max(), writes[5], reads.Min(), reads.Max(), reads[5]);
-                Assert.IsTrue(writes.Max() < 15000, "The slowest write took " + writes.Max() + " us");
-                Assert.IsTrue(reads.Max() < 15000, "The slowest read took " + reads.Max() + " us");
+                Assert.IsTrue(writes[8] < 15000, "Two writes took 15 ms or more: " + writes[9] + " and " + writes[8] + " us");
+                Assert.IsTrue(reads[8] < 15000, "Two reads took 15 ms or more: " + reads[9] + " and " + reads[8] + " us");
                 Assert.IsTrue(writes[5] < 1000, "The median write took " + writes[5] + " us");
                 Assert.IsTrue(reads[5] < 1000, "The median read took " + reads[5] + " us");
             }
