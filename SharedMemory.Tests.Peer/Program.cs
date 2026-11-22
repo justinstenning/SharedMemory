@@ -31,6 +31,10 @@ namespace SharedMemoryTests.Peer
     /// tryread {capacity} [{timeout ms}]
     ///                              CircularBuffer.TryRead into a byte array of that capacity, timeout 1000 by default; replies
     ///                              with the status, the length, and the bytes read as hex. Not against the .NET Framework 3.5 build
+    /// writestamped {count} {first} BufferReadWrite.Write of Stamped.Series(count, first) through a span, at offset 0. Against
+    ///                              the builds with spans only
+    /// readstamped {count}          BufferReadWrite.Read of count Stamped structures into a span, from offset 0; replies with
+    ///                              Stamped.Describe of them. Against the builds with spans only
     /// lock read|write              BufferWithLocks.AcquireReadLock or AcquireWriteLock
     /// unlock read|write            BufferWithLocks.ReleaseReadLock or ReleaseWriteLock
     /// shuttingdown                 replies True or False
@@ -105,6 +109,15 @@ namespace SharedMemoryTests.Peer
                     return TryWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
                 case "tryread":
                     return TryRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
+#endif
+#if LIBRARY_SPANS
+                case "writestamped":
+                    ReadWrite().Write<Stamped>(new ReadOnlySpan<Stamped>(Stamped.Series(Number(args[1]), Number(args[2]))));
+                    return null;
+                case "readstamped":
+                    var stamped = new Stamped[Number(args[1])];
+                    ReadWrite().Read<Stamped>(new Span<Stamped>(stamped));
+                    return Stamped.Describe(stamped);
 #endif
                 case "lock":
                     if (!(args[1] == "read" ? Locks().AcquireReadLock(5000) : Locks().AcquireWriteLock(5000)))
@@ -250,6 +263,16 @@ namespace SharedMemoryTests.Peer
             if (ring == null)
                 throw new InvalidOperationException("The buffer is not a circular buffer.");
             return ring;
+        }
+#endif
+
+#if LIBRARY_SPANS
+        static BufferReadWrite ReadWrite()
+        {
+            var readWrite = Held() as BufferReadWrite;
+            if (readWrite == null)
+                throw new InvalidOperationException("The buffer is not a BufferReadWrite.");
+            return readWrite;
         }
 #endif
 

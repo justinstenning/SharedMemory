@@ -260,6 +260,39 @@ namespace SharedMemory
             base.Write(buffer, PositionOf(startIndex, buffer.Length));
         }
 
+#if NET40Plus
+        /// <summary>
+        /// Copy the elements of a segment into the shared memory array starting at index <paramref name="startIndex"/>, as
+        /// <see cref="Write(T[], int)"/> copies an array's.
+        /// </summary>
+        /// <param name="source">The elements to copy: <see cref="ArraySegment{T}.Count"/> of them, from <see cref="ArraySegment{T}.Offset"/> on.</param>
+        /// <param name="startIndex">The zero-based index of the shared memory array element to begin writing to.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/>'s array is null, as in a default segment.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the segment's count + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
+        public void Write(ArraySegment<T> source, int startIndex = 0)
+        {
+            throw new NotImplementedException();
+        }
+#endif
+
+#if SPANS
+        /// <summary>
+        /// Copy the elements of a span into the shared memory array starting at index <paramref name="startIndex"/>, as
+        /// <see cref="Write(T[], int)"/> copies an array's.
+        /// </summary>
+        /// <param name="source">The elements to copy.</param>
+        /// <param name="startIndex">The zero-based index of the shared memory array element to begin writing to.</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the span's length + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
+        /// <exception cref="TimeoutException">A read lock held through <see cref="BufferWithLocks.AcquireReadLock"/> kept the write waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
+        public void Write(ReadOnlySpan<T> source, int startIndex = 0)
+        {
+            throw new NotImplementedException();
+        }
+#endif
+
         #endregion
 
         #region Reading
@@ -296,6 +329,42 @@ namespace SharedMemory
 
             base.Read(buffer, PositionOf(startIndex, buffer.Length));
         }
+
+#if NET40Plus
+        /// <summary>
+        /// Reads destination.Count elements from the shared memory array into a segment, starting at the shared memory array element
+        /// located at <paramref name="startIndex"/>, as <see cref="CopyTo(T[], int)"/> reads into an array.
+        /// </summary>
+        /// <param name="destination">Where to put the elements: <see cref="ArraySegment{T}.Count"/> of them, from <see cref="ArraySegment{T}.Offset"/> on.
+        /// The elements of its array outside the segment are left as they were.</param>
+        /// <param name="startIndex">The zero-based index of the shared memory array element to begin reading from.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="destination"/>'s array is null, as in a default segment.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the segment's count + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
+        /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
+        public void CopyTo(ArraySegment<T> destination, int startIndex = 0)
+        {
+            throw new NotImplementedException();
+        }
+#endif
+
+#if SPANS
+        /// <summary>
+        /// Reads destination.Length elements from the shared memory array into a span, starting at the shared memory array element
+        /// located at <paramref name="startIndex"/>, as <see cref="CopyTo(T[], int)"/> reads into an array.
+        /// </summary>
+        /// <param name="destination">Where to put the elements: as many as it holds.</param>
+        /// <param name="startIndex">The zero-based index of the shared memory array element to begin reading from.</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is less than 0 -or- the span's length + <paramref name="startIndex"/> is greater than <see cref="Length"/>.</exception>
+        /// <exception cref="TimeoutException">A write lock held through <see cref="BufferWithLocks.AcquireWriteLock"/> kept the read waiting for longer than <see cref="BufferWithLocks.ReadWriteTimeout"/>.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed.</exception>
+        /// <remarks><paramref name="startIndex"/> is the shared memory array's index, as in <see cref="CopyTo(T[], int)"/>.</remarks>
+        public void CopyTo(Span<T> destination, int startIndex = 0)
+        {
+            throw new NotImplementedException();
+        }
+#endif
 
         // Where a copy of count elements from startIndex starts in the buffer. An empty copy may start at Length, which is past
         // the buffer's last byte, so it starts at 0 instead: it copies nothing either way.

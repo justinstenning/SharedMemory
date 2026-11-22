@@ -11,7 +11,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(MSBuildThisFileDirectory)..\SharedMemory\SharedMemory.csproj" SetTargetFramework="TargetFramework=$(LibraryTargetFramework)" />
+    <!-- Without the properties that pick the build, so that the library builds once for each framework, however it is reached -->
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\SharedMemory\SharedMemory.csproj" SetTargetFramework="TargetFramework=$(LibraryTargetFramework)" GlobalPropertiesToRemove="LibraryTargetFramework;PeerOutput" />
   </ItemGroup>
 
 </Project>
