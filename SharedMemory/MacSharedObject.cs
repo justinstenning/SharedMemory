@@ -476,10 +476,10 @@ namespace SharedMemory
         /// is missing. A root that is given is looked at first, each time, following links, and is never made.
         /// </summary>
         /// <remarks>
-        /// <c>mkdir</c> applies the umask, so a new folder is given its mode with <c>chmod</c> afterwards. A global folder of this user's with another mode
-        /// was left so by a process of this user's killed between the two, or changed by hand: it is given 1777 again, so that a create or open finishes what
-        /// that one began. Another user's process may be between its two calls, so another user's global folder with the wrong mode is looked at again
-        /// every 10 ms for up to a second before it is refused.
+        /// <c>mkdir</c> applies the umask, so a new folder is given its mode afterwards (<see cref="SetFolderMode"/>). A global folder of this user's with
+        /// another mode was left so by a process of this user's killed between the two, or changed by hand: it is given 1777 again, so that a create or open
+        /// finishes what that one began. Another user's process may be between its two calls, so another user's global folder with the wrong mode is looked
+        /// at again every 10 ms for up to a second before it is refused.
         /// </remarks>
         /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         static string Folder(string name, uint uid, bool perUser, bool create, string root)
@@ -497,8 +497,7 @@ namespace SharedMemory
                     Action<string> setting = UnixFiles.SettingLockFolderMode;
                     if (setting != null)
                         setting(path);
-                    if (Chmod(path, mode) != 0)
-                        throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
+                    SetFolderMode(path, mode, uid);
                 }
                 else
                 {
@@ -526,13 +525,12 @@ namespace SharedMemory
                 bool isFolder = (status.Mode & 0xF000) == 0x4000;
                 if (!perUser && isFolder && status.Uid == uid && !repaired)
                 {
-                    // This user's: in /var/tmp, which is sticky, only this user or root can rename or replace it, so the path still names the folder lstat
-                    // saw. Under another root that holds while nobody else can write the root, or it is sticky too.
+                    // This user's. Under a root that other users can write and that is not sticky, unlike /var/tmp, one of them may have put something
+                    // else in its place since lstat looked, so its mode is set through a descriptor, as after mkdir.
                     Action<string> setting = UnixFiles.SettingLockFolderMode;
                     if (setting != null)
                         setting(path);
-                    if (Chmod(path, GlobalFolder) != 0)
-                        throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
+                    SetFolderMode(path, GlobalFolder, uid);
                     repaired = true;
                     continue;
                 }
@@ -543,12 +541,50 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// Gives the lock folder <paramref name="path"/>, named without its trailing slash, <paramref name="mode"/> through a descriptor of its own, without
+        /// following links: <c>open</c> with <c>O_NOFOLLOW</c> and <c>O_DIRECTORY</c>, <c>fstat</c> that it is a folder of this user's, then <c>fchmod</c>.
+        /// Under a root that other users can write and that is not sticky, another user can rename the folder after <c>mkdir</c> or <c>lstat</c> looked at
+        /// it, and put a link to one of this user's files or folders in its place, which <c>chmod</c> by name would follow. A link or a file found there
+        /// instead (<c>ENOTDIR</c>: macOS gives it for a link too when <c>O_DIRECTORY</c> is set, rather than <c>ELOOP</c>), or another user's folder,
+        /// keeps its mode, and the <c>lstat</c> that follows refuses it, or reports that nothing is there.
+        /// </summary>
+        static void SetFolderMode(string path, ushort mode, uint uid)
+        {
+            int fd;
+            int error;
+            do
+            {
+                fd = MacNativeMethods.Open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+                error = fd < 0 ? Marshal.GetLastPInvokeError() : 0;
+            }
+            while (error == EINTR);
+            if (error == ELOOP || error == ENOTDIR || error == ENOENT)
+                return;
+            if (fd < 0)
+                throw Failure(error, "open", path);
+            try
+            {
+                Stat status;
+                if (FileStatus(fd, &status) != 0)
+                    throw Failure(Marshal.GetLastPInvokeError(), "read the status of", path);
+                if ((status.Mode & 0xF000) != 0x4000 || status.Uid != uid)
+                    return;
+                if (Fchmod(fd, mode) != 0)
+                    throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
+            }
+            finally
+            {
+                MacNativeMethods.Close(fd);
+            }
+        }
+
+        /// <summary>
         /// Checks that <paramref name="root"/>, the folder given to hold the lock folders, is a folder, following links. A missing one is not waited for,
         /// and is never made.
         /// </summary>
         /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The root cannot be reached by this user.</exception>
-        static void CheckRoot(string root, string name)
+        internal static void CheckRoot(string root, string name)
         {
             Stat status;
             int result;

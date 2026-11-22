@@ -491,7 +491,7 @@ namespace SharedMemory
         /// </summary>
         /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The folder cannot be reached by this user.</exception>
-        static string FolderFor(string folder, string name)
+        internal static string FolderFor(string folder, string name)
         {
             if (folder == null)
                 return Folder;

@@ -101,8 +101,8 @@ namespace SharedMemory
         /// may open the buffer already there instead; false to open an existing one, which ignores <see cref="SharedMemoryOptions.OpenMode"/>.</param>
         /// <param name="options">How <see cref="SharedBuffer.Open"/> creates or opens the buffer: the open mode, how long it waits, and on
         /// .NET Framework 4 and later the token that cancels the wait. Read once, here.</param>
-        /// <remarks>The constructor checks the options before it makes the buffer's two events, and creates and opens no shared memory; the
-        /// subclass calls <see cref="SharedBuffer.Open"/>.</remarks>
+        /// <remarks>The constructor checks the options, and on Linux and macOS looks at the folder that <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names, before it makes the buffer's two events. It creates and opens no shared memory; the subclass calls <see cref="SharedBuffer.Open"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="ownsSharedMemory"/> is true and <paramref name="bufferSize"/> is
         /// not larger than zero. -or- <see cref="SharedMemoryOptions.OpenMode"/> is not a <see cref="SharedMemoryOpenMode"/> value, or
@@ -112,7 +112,8 @@ namespace SharedMemory
         protected BufferWithLocks(string name, long bufferSize, bool ownsSharedMemory, SharedMemoryOptions options)
             : base(name, bufferSize, ownsSharedMemory, options)
         {
-            // In the buffer's folder, which the base constructor read from the options
+            // In the buffer's folder, which the base constructor read from the options, looked at first so that a missing one names the buffer
+            NamedMapping.CheckFolder(Name, UnixFolder);
             _writeEvent = NamedEvent.CreateOrOpen(Name + "_evt_write", true, EventResetMode.ManualReset, UnixFolder);
             try
             {

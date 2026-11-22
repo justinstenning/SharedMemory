@@ -158,6 +158,27 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// Looks at <paramref name="folder"/> as a create or an open of <paramref name="name"/> in it would, so that a class that makes its events before
+        /// its memory names itself when the folder is missing, rather than its first event. Does nothing for null, on Windows, which ignores the folder,
+        /// or where there is no Unix backend, whose events then throw <see cref="PlatformNotSupportedException"/> as today.
+        /// </summary>
+        /// <param name="name">The buffer's name, for the message.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The folder cannot be reached by this user.</exception>
+        internal static void CheckFolder(string name, string folder)
+        {
+#if NET10_0_OR_GREATER
+            if (folder == null)
+                return;
+            if (LinuxSharedFile.IsSupported)
+                LinuxSharedFile.FolderFor(folder, name);
+            else if (MacSharedObject.IsSupported)
+                MacSharedObject.CheckRoot(folder, name);
+#endif
+        }
+
+        /// <summary>
         /// The <see cref="MemoryMappedFile"/>, for <see cref="SharedBuffer"/> to assign to its protected <c>Mmf</c> field.
         /// </summary>
         internal MemoryMappedFile File { get; private set; }
