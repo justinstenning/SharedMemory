@@ -814,13 +814,13 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// TryRead(out T) of a structure bigger than a node throws ArgumentException before it waits, and before it looks at a
-        /// token already cancelled.
+        /// token already cancelled; with an item waiting, the item stays, and the ring's metadata is as it was.
         /// </summary>
         [TestMethod]
         public void TryReadStruct_TBiggerThanANode_Throws()
         {
             string name = Guid.NewGuid().ToString();
-            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var owner = new PeekRing(name, NodeCount, NodeSize))
             {
                 var timer = Stopwatch.StartNew();
                 ThirtySix value;
@@ -837,6 +837,16 @@ namespace SharedMemoryTests
                     cancelled.Cancel();
                     Assert.ThrowsExactly<ArgumentException>(() => owner.TryRead(out value, out length, LongTimeout, cancelled.Token), "With a token already cancelled");
                 }
+
+                // With an item waiting: the same, and the item stays, whole
+                byte[] item = Pattern(20, 1);
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+                byte[] before = owner.Metadata();
+                Assert.ThrowsExactly<ArgumentException>(() => owner.TryRead(out value, out length, LongTimeout), "With an item waiting");
+                CollectionAssert.AreEqual(before, owner.Metadata(), "With an item waiting: the ring's metadata changed");
+                var destination = new byte[NodeSize];
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryRead(destination, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(item, Take(destination, length), "The item waiting, read after");
             }
         }
 
