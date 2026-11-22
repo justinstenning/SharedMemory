@@ -1701,6 +1701,12 @@ namespace SharedMemory
                             amount = Clamp(node->AmountWritten);
                             if (amount > fitLimit)
                             {
+                                // Another reader may have taken the item since ReadStart was read, and a writer put another item in
+                                // its node: TooSmall is only for the item still next, so look again if ReadStart has moved. The fence
+                                // keeps the size read before the second read of ReadStart
+                                Thread.MemoryBarrier();
+                                if (_nodeHeader->ReadStart != blockIndex)
+                                    continue;
                                 reservation = Reservation.TooSmall;
                                 return null;
                             }
