@@ -1282,6 +1282,61 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A TryRead with a small destination that has found the next item is paused, through a test hook, before it looks at the
+        /// item's size, while another reader takes that item and the one after it, and a writer puts a bigger item in the freed
+        /// node. ReadStart has moved on, without going round: the TryRead looks again and reads the item now next, rather than
+        /// return TooSmall for the bigger item, which is not next.
+        /// </summary>
+        [TestMethod]
+        public void TryRead_ItemTakenAndItsNodeReusedBeforeTheLook_ReadsTheItemNowNext()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var racer = new CircularBuffer(name))
+            using (var reader = new CircularBuffer(name))
+            {
+                byte[] first = Pattern(8, 1), second = Pattern(8, 20), third = Pattern(8, 40), filler = Pattern(4, 60), bigger = Pattern(24, 80);
+                // A full ring: three items in four nodes
+                foreach (byte[] item in new[] { first, second, third })
+                    Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+                int hooked = 0;
+                CircularBuffer.TryReadFoundAnItem = n =>
+                {
+                    if (n != name || hooked++ > 0)
+                        return;
+                    // The other reader takes the first two items, which frees the first item's node for the second write
+                    var scratch = new byte[NodeSize];
+                    Assert.AreEqual(first.Length, racer.Read(scratch, timeout: 0), "the other reader's read of the first item");
+                    Assert.AreEqual(second.Length, racer.Read(scratch, timeout: 0), "the other reader's read of the second item");
+                    Assert.AreEqual(filler.Length, racer.Write(filler, timeout: 0), "the write into the empty node");
+                    Assert.AreEqual(bigger.Length, racer.Write(bigger, timeout: 0), "the write into the first item's node");
+                };
+                var destination = new byte[16];
+                int length;
+                CircularBufferStatus status;
+                try
+                {
+                    status = reader.TryRead(destination, out length, TimeSpan.Zero);
+                }
+                finally
+                {
+                    CircularBuffer.TryReadFoundAnItem = null;
+                }
+
+                Assert.AreEqual(CircularBufferStatus.Ok, status, "The TryRead should read the item now next, not report " + length + " bytes");
+                CollectionAssert.AreEqual(third, Take(destination, length), "The third item");
+                Assert.AreEqual(2, hooked, "The hook should run for the first look and the look again");
+
+                var whole = new byte[NodeSize];
+                Assert.AreEqual(CircularBufferStatus.Ok, reader.TryRead(whole, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(filler, Take(whole, length), "The filler, next");
+                Assert.AreEqual(CircularBufferStatus.Ok, reader.TryRead(whole, out length, TimeSpan.Zero));
+                CollectionAssert.AreEqual(bigger, Take(whole, length), "The bigger item, last");
+                Assert.AreEqual(0, Queued(owner));
+            }
+        }
+
+        /// <summary>
         /// A cancel that lands as an item is posted, over 1,000 rounds: each round the waiting TryRead either gets the item, or
         /// throws OperationCanceledException with the item still in the ring. The item is never lost, and never read twice.
         /// </summary>

@@ -186,6 +186,12 @@ namespace SharedMemory
         /// </summary>
         internal static Action<string> TryReadLookedAtAnItem;
 
+        /// <summary>
+        /// For tests: called with the buffer's name by a TryRead whose destination holds less than a node, once it has found a
+        /// posted item and before it looks at the item's size. Null outside tests.
+        /// </summary>
+        internal static Action<string> TryReadFoundAnItem;
+
         // The fit limit of a reservation that takes whatever item comes: today's calls, and the TryRead calls that take any size
         private const int AnySize = int.MaxValue;
 
@@ -1685,6 +1691,10 @@ namespace SharedMemory
                     {
                         if (fitLimit < NodeBufferSize)
                         {
+                            Action<string> found = TryReadFoundAnItem;
+                            if (found != null)
+                                found(Name);
+
                             // A TryRead's look at the item before it takes it. The item is posted: its poster wrote AmountWritten before
                             // the fenced exchange of DoneWrite and the swap of WriteEnd, which the volatile read above saw. One too big
                             // for the destination stays, with the node and the header untouched
