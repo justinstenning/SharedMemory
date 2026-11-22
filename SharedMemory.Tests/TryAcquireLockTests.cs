@@ -1,5 +1,6 @@
 #if !LIBRARY_NET35
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -315,6 +316,75 @@ namespace SharedMemoryTests
                     }
                     Assert.AreEqual(BothOpen, Gates(probe), call + ": the gates after the call");
                 }
+            }
+        }
+
+        /// <summary>
+        /// At a gate the other kind's lock holds closed, TimeSpan.Zero looks once without waiting, with and without a token: each
+        /// of 10 calls returns false within 15 ms, and their median takes under 1 ms, where a call that waited a slice would take
+        /// 10 ms or more. An out-of-range timeout there throws before any wait, within the same 15 ms. Neither changes a gate.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Read, false)]
+        [DataRow(Read, true)]
+        [DataRow(Write, false)]
+        [DataRow(Write, true)]
+        public void TryAcquire_GateClosedTimeoutZero_LooksOnce(string kind, bool withAToken)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new BufferReadWrite(name, Size))
+            using (var opener = new BufferReadWrite(name))
+            using (var probe = Probe(name))
+            using (var cancel = new CancellationTokenSource())
+            {
+                string call = Call(kind, TimeSpan.Zero, withAToken);
+                CancellationTokenSource token = withAToken ? cancel : null;
+                Assert.IsTrue(Acquire(owner, Other(kind)), "The owner's " + Other(kind) + " lock");
+                string before = Gates(probe);
+                // The first call compiles what it calls
+                Assert.IsFalse(TryAcquire(opener, kind, TimeSpan.Zero, token), call + " at a closed gate");
+
+                var times = new List<long>();
+                for (int i = 0; i < 10; i++)
+                {
+                    var timer = Stopwatch.StartNew();
+                    Assert.IsFalse(TryAcquire(opener, kind, TimeSpan.Zero, token), call + " at a closed gate");
+                    times.Add(timer.ElapsedTicks * 1000000 / Stopwatch.Frequency);
+                }
+                var outOfRange = Stopwatch.StartNew();
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => TryAcquire(opener, kind, TimeSpan.FromTicks(-20000), token), call.Replace("0 ms", "-2 ms") + " at a closed gate");
+                long threwAfter = outOfRange.ElapsedTicks * 1000000 / Stopwatch.Frequency;
+
+                times.Sort();
+                Console.WriteLine("10 calls of {0} took {1} to {2} us each, median {3}; -2 ms threw after {4} us", call, times[0], times[9], times[5], threwAfter);
+                Assert.IsTrue(times[9] < 15000, "The slowest call took " + times[9] + " us");
+                Assert.IsTrue(times[5] < 1000, "The median call took " + times[5] + " us");
+                Assert.IsTrue(threwAfter < 15000, "-2 ms threw after " + threwAfter + " us");
+                Assert.AreEqual(before, Gates(probe), call + ": the gates after the calls");
+                Release(owner, Other(kind));
+            }
+        }
+
+        /// <summary>
+        /// The token comes before the instance, as in the ring's Try calls: a closed instance with a token already cancelled
+        /// throws <see cref="OperationCanceledException"/>, and with a token that is not, <see cref="ObjectDisposedException"/>.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Read)]
+        [DataRow(Write)]
+        public void TryAcquire_ClosedWithATokenCancelled_ThrowsOperationCanceledException(string kind)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new BufferReadWrite(name, Size))
+            using (var closed = new BufferReadWrite(name))
+            using (var cancelled = new CancellationTokenSource())
+            using (var live = new CancellationTokenSource())
+            {
+                closed.Close();
+                cancelled.Cancel();
+                var thrown = Assert.ThrowsExactly<OperationCanceledException>(() => TryAcquire(closed, kind, Second, cancelled.Token), kind + " lock after Close, a cancelled token");
+                Assert.AreEqual(cancelled.Token, thrown.CancellationToken, "The exception's token");
+                Assert.AreEqual(name, Assert.ThrowsExactly<ObjectDisposedException>(() => TryAcquire(closed, kind, Second, live.Token), kind + " lock after Close, a token not cancelled").ObjectName);
             }
         }
 

@@ -69,7 +69,9 @@ namespace SharedMemoryTests
         /// <summary>
         /// Starts the peer's .NET 10 build, against the library's net10.0 build, from peer-net10.0\ in the tests' output folder:
         /// a second process on another runtime, for the rows that pair .NET Framework with .NET 10. It checks that the peer loaded
-        /// the SharedMemory.dll in that folder.
+        /// the SharedMemory.dll in that folder. The peer runs on the dotnet host on the path, or on the one the environment
+        /// variable SHAREDMEMORY_TEST_PEER_DOTNET names, such as a 32-bit host, whose .NET 10 lays some structures out unlike
+        /// 64-bit .NET 10.
         /// </summary>
         public static PeerProcess StartOnNet10()
         {
@@ -82,7 +84,7 @@ namespace SharedMemoryTests
                 RedirectStandardError = true,
                 CreateNoWindow = true,
                 WorkingDirectory = folder,
-                FileName = "dotnet",
+                FileName = Environment.GetEnvironmentVariable("SHAREDMEMORY_TEST_PEER_DOTNET") ?? "dotnet",
                 Arguments = "exec \"" + Path.Combine(folder, "SharedMemory.Tests.Peer.dll") + "\"",
             };
             string hash;

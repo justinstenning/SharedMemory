@@ -37,6 +37,8 @@ namespace SharedMemoryTests.Peer
     ///                              Stamped.Describe of them. Against the builds with spans only
     /// lock read|write              BufferWithLocks.AcquireReadLock or AcquireWriteLock
     /// unlock read|write            BufferWithLocks.ReleaseReadLock or ReleaseWriteLock
+    /// runtime                      replies with the runtime, its bitness, and whether it copies Stamped as a block or field by
+    ///                              field
     /// shuttingdown                 replies True or False
     /// close                        disposes the buffer
     /// exit
@@ -129,6 +131,8 @@ namespace SharedMemoryTests.Peer
                     else
                         Locks().ReleaseWriteLock();
                     return null;
+                case "runtime":
+                    return Runtime();
                 case "shuttingdown":
                     return Held().ShuttingDown.ToString();
                 case "close":
@@ -275,6 +279,14 @@ namespace SharedMemoryTests.Peer
             return readWrite;
         }
 #endif
+
+        static string Runtime()
+        {
+            // FastStructure<T>.UsesNativeCopy is internal
+            var native = typeof(FastStructure<Stamped>).GetField("UsesNativeCopy", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            string copy = native == null ? "unknown" : (bool)native.GetValue(null) ? "as a block" : "field by field";
+            return System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit, copies Stamped " + copy;
+        }
 
         static BufferWithLocks Locks()
         {

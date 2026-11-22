@@ -587,7 +587,9 @@ namespace SharedMemoryTests
         /// The peer's .NET 10 build writes structures holding a DateTime and a decimal through a span, and .NET Framework reads them
         /// with today's array call; then .NET Framework writes them from a segment and the .NET 10 build reads them into a span.
         /// .NET Framework lays these structures out unlike 64-bit .NET 10, so each side copies them field by field or as a block,
-        /// into the one layout shared memory gives them. Windows only, as .NET Framework is.
+        /// into the one layout shared memory gives them. Windows only, as .NET Framework is. A 64-bit .NET 10 process lays them out
+        /// as shared memory does, and copies a span as a block; with SHAREDMEMORY_TEST_PEER_DOTNET naming a 32-bit host, the peer
+        /// copies the spans field by field (PeerProcess.StartOnNet10).
         /// </summary>
         [TestMethod]
         [OSCondition(OperatingSystems.Windows)]
@@ -597,6 +599,7 @@ namespace SharedMemoryTests
             using (var buffer = new BufferReadWrite(name, FastStructure.SizeOf<Stamped>() * 6))
             using (var peer = PeerProcess.StartOnNet10())
             {
+                Console.WriteLine("The peer: " + peer.Ok("runtime"));
                 peer.Ok("open readwrite " + name);
                 peer.Ok("writestamped 4 1");
                 var read = new Stamped[4];
