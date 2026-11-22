@@ -172,8 +172,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// Another process holds the other kind's lock; a call here with no timeout and a token waits, and gets through once that
-        /// process releases its lock 1.5 s later.
+        /// Another process holds the other kind's lock; a call here with no timeout, with a token and then without one, waits,
+        /// and gets through once that process releases its lock 1.5 s later.
         /// </summary>
         [TestMethod]
         [DataRow(Read)]
@@ -186,19 +186,23 @@ namespace SharedMemoryTests
             using (var peer = PeerProcess.Start())
             using (var cancel = new CancellationTokenSource())
             {
-                string call = Call(kind, Infinite, true);
                 peer.Ok("open readwrite " + name);
-                peer.Ok("lock " + Other(kind));
-                Assert.AreEqual(Held(Other(kind)), Gates(probe), "The gates while the other process holds its " + Other(kind) + " lock");
+                foreach (bool withAToken in new[] { true, false })
+                {
+                    string call = Call(kind, Infinite, withAToken);
+                    peer.Ok("lock " + Other(kind));
+                    Assert.AreEqual(Held(Other(kind)), Gates(probe), "The gates while the other process holds its " + Other(kind) + " lock");
 
-                Task<bool> waiting = Start(() => TryAcquire(owner, kind, Infinite, cancel.Token));
-                Thread.Sleep(1500);
-                Assert.IsFalse(waiting.IsCompleted, call + " should still be waiting");
-                peer.Ok("unlock " + Other(kind));
-                Assert.IsTrue(Finished(waiting), call + " did not return once the other process released its lock");
-                Assert.IsTrue(waiting.Result, call);
-                Assert.AreEqual(Held(kind), Gates(probe), call + ": the gates while the lock is held");
-                Release(owner, kind);
+                    CancellationTokenSource token = withAToken ? cancel : null;
+                    Task<bool> waiting = Start(() => TryAcquire(owner, kind, Infinite, token));
+                    Thread.Sleep(1500);
+                    Assert.IsFalse(waiting.IsCompleted, call + " should still be waiting");
+                    peer.Ok("unlock " + Other(kind));
+                    Assert.IsTrue(Finished(waiting), call + " did not return once the other process released its lock");
+                    Assert.IsTrue(waiting.Result, call);
+                    Assert.AreEqual(Held(kind), Gates(probe), call + ": the gates while the lock is held");
+                    Release(owner, kind);
+                }
                 peer.Exit();
             }
         }
@@ -311,8 +315,52 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A token whose source is disposed before the call, or while it waits at a closed gate: no ObjectDisposedException from
+        /// the token, and the call goes on to its timeout and returns false, with the gates as they were.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Read, "before")]
+        [DataRow(Read, "during")]
+        [DataRow(Write, "before")]
+        [DataRow(Write, "during")]
+        public void TryAcquire_TokenSourceDisposed_TheCallGoesOnToItsTimeout(string kind, string when)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new BufferReadWrite(name, Size))
+            using (var opener = new BufferReadWrite(name))
+            using (var probe = Probe(name))
+            {
+                string call = Call(kind, TimeSpan.FromMilliseconds(300), true) + ", its source disposed " + when;
+                Assert.IsTrue(Acquire(owner, Other(kind)), "The owner's " + Other(kind) + " lock");
+                string before = Gates(probe);
+                var source = new CancellationTokenSource();
+                CancellationToken token = source.Token;
+                if (when == "before")
+                    source.Dispose();
+
+                var timer = Stopwatch.StartNew();
+                Task<bool> waiting = Start(() => TryAcquire(opener, kind, TimeSpan.FromMilliseconds(300), token));
+                if (when == "during")
+                {
+                    Thread.Sleep(100);
+                    Assert.IsFalse(waiting.IsCompleted, call + " should be waiting");
+                    source.Dispose();
+                }
+
+                Assert.IsTrue(Finished(waiting), call + " should return");
+                timer.Stop();
+                Assert.IsFalse(waiting.IsFaulted, call + " threw " + (waiting.Exception == null ? null : waiting.Exception.InnerException));
+                Console.WriteLine("{0} returned {1} after {2} ms", call, waiting.Result, timer.ElapsedMilliseconds);
+                Assert.IsFalse(waiting.Result, call);
+                Assert.IsTrue(timer.ElapsedMilliseconds >= 300 - 16, call + " returned after " + timer.ElapsedMilliseconds + " ms");
+                Assert.AreEqual(before, Gates(probe), call + ": the gates after the call");
+                Release(owner, Other(kind));
+            }
+        }
+
+        /// <summary>
         /// The ring's timeout rule, with and without a token: -2 ms, -1.5 ms and Int32.MaxValue + 1 ms throw
-        /// <see cref="ArgumentOutOfRangeException"/> for <c>timeout</c> and close no gate; -1 ms (Timeout.InfiniteTimeSpan), 0
+        /// <see cref="ArgumentOutOfRangeException"/> for <c>timeout</c>, before a token already cancelled, and close no gate; -1 ms (Timeout.InfiniteTimeSpan), 0
         /// and Int32.MaxValue ms are accepted, and get through an open gate.
         /// </summary>
         [TestMethod]
@@ -351,6 +399,13 @@ namespace SharedMemoryTests
                         var thrown = Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => TryAcquire(owner, kind, timeout, withAToken ? cancel : null), call);
                         Assert.AreEqual("timeout", thrown.ParamName, call);
                         StringAssert.Contains(thrown.Message, "from zero to Int32.MaxValue milliseconds, or Timeout.InfiniteTimeSpan", call);
+                        if (withAToken)
+                            using (var cancelled = new CancellationTokenSource())
+                            {
+                                cancelled.Cancel();
+                                thrown = Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => TryAcquire(owner, kind, timeout, cancelled.Token), call + ", the token already cancelled");
+                                Assert.AreEqual("timeout", thrown.ParamName, call + ", the token already cancelled");
+                            }
                     }
                     Assert.AreEqual(BothOpen, Gates(probe), call + ": the gates after the call");
                 }
@@ -379,19 +434,32 @@ namespace SharedMemoryTests
                 CancellationTokenSource token = withAToken ? cancel : null;
                 Assert.IsTrue(Acquire(owner, Other(kind)), "The owner's " + Other(kind) + " lock");
                 string before = Gates(probe);
-                // The first call compiles what it calls
+                // The first calls compile what they call, and build the first exception
                 Assert.IsFalse(TryAcquire(opener, kind, TimeSpan.Zero, token), call + " at a closed gate");
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => TryAcquire(opener, kind, TimeSpan.FromTicks(-20000), token), call.Replace("0 ms", "-2 ms") + " at a closed gate");
 
                 var times = new List<long>();
                 for (int i = 0; i < 10; i++)
                 {
                     var timer = Stopwatch.StartNew();
-                    Assert.IsFalse(TryAcquire(opener, kind, TimeSpan.Zero, token), call + " at a closed gate");
+                    bool got = TryAcquire(opener, kind, TimeSpan.Zero, token);
+                    timer.Stop();
+                    Assert.IsFalse(got, call + " at a closed gate");
                     times.Add(timer.ElapsedTicks * 1000000 / Stopwatch.Frequency);
                 }
+                Exception rejected = null;
                 var outOfRange = Stopwatch.StartNew();
-                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => TryAcquire(opener, kind, TimeSpan.FromTicks(-20000), token), call.Replace("0 ms", "-2 ms") + " at a closed gate");
+                try
+                {
+                    TryAcquire(opener, kind, TimeSpan.FromTicks(-20000), token);
+                }
+                catch (Exception e)
+                {
+                    rejected = e;
+                }
+                outOfRange.Stop();
                 long threwAfter = outOfRange.ElapsedTicks * 1000000 / Stopwatch.Frequency;
+                Assert.IsInstanceOfType(rejected, typeof(ArgumentOutOfRangeException), call.Replace("0 ms", "-2 ms") + " at a closed gate");
 
                 times.Sort();
                 Console.WriteLine("10 calls of {0} took {1} to {2} us each, median {3}; -2 ms threw after {4} us", call, times[0], times[9], times[5], threwAfter);
@@ -428,8 +496,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// After Close, and after Dispose, both calls throw <see cref="ObjectDisposedException"/> naming the buffer, with and
-        /// without a token, at timeouts 0 and 100 ms, and close no gate: unlike AcquireReadLock and AcquireWriteLock, which work
-        /// on after Close.
+        /// without a token, at timeouts 0 and 100 ms at open gates, and at once with 1 s at a gate another instance holds closed,
+        /// and close no gate: unlike AcquireReadLock and AcquireWriteLock, which work on after Close.
         /// </summary>
         [TestMethod]
         [DataRow("Close")]
@@ -461,6 +529,25 @@ namespace SharedMemoryTests
                                 Assert.AreEqual(name, thrown.ObjectName, call + ": the exception's object name");
                                 Assert.AreEqual(BothOpen, Gates(probe), call + ": the gates after the call");
                             }
+
+                    // At a gate the owner holds closed, at once rather than after a wait
+                    foreach (string kind in new[] { Read, Write })
+                    {
+                        Assert.IsTrue(Acquire(owner, Other(kind)), "The owner's " + Other(kind) + " lock");
+                        string before = Gates(probe);
+                        foreach (bool withAToken in new[] { false, true })
+                        {
+                            string call = Call(kind, Second, withAToken) + " after " + how + ", at a closed gate";
+                            string lockKind = kind;
+                            CancellationTokenSource token = withAToken ? cancel : null;
+                            var clock = Stopwatch.StartNew();
+                            var thrown = Assert.ThrowsExactly<ObjectDisposedException>(() => TryAcquire(closed, lockKind, Second, token), call);
+                            Assert.AreEqual(name, thrown.ObjectName, call + ": the exception's object name");
+                            Assert.IsTrue(clock.ElapsedMilliseconds < SoonLimit, call + " threw after " + clock.ElapsedMilliseconds + " ms");
+                            Assert.AreEqual(before, Gates(probe), call + ": the gates after the call");
+                        }
+                        Release(owner, Other(kind));
+                    }
                 }
                 finally
                 {

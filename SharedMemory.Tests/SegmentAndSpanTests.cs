@@ -19,10 +19,12 @@ namespace SharedMemoryTests
         const int Size = 1024;
         const int Length = 10;
 
-        // A gate wait of ReadWriteTimeout, 100 ms: Windows can end it up to a timer tick (15.6 ms) early, and the upper bound
-        // allows a tick and 60 ms for a slow machine's scheduling (CircularBufferWaitTests.TimedCallLimit)
-        const int GateLower = 100 - 16;
-        const int GateUpper = 100 + 16 + 60;
+        // The closed-gate rows' ReadWriteTimeout, unlike the default 100 ms. Windows can end a gate wait up to a timer tick
+        // (15.6 ms) early, and the upper bound allows a tick and 60 ms for a slow machine's scheduling
+        // (CircularBufferWaitTests.TimedCallLimit)
+        const int GateTimeout = 150;
+        const int GateLower = GateTimeout - 16;
+        const int GateUpper = GateTimeout + 16 + 60;
 
         static bool Writes(string call)
         {
@@ -40,8 +42,12 @@ namespace SharedMemoryTests
         /// </summary>
         static void BufferCall(BufferReadWrite buffer, string call, int count, long position)
         {
-            var ints = new int[count + 2];
-            var bytes = new byte[count + 2];
+            BufferCall(buffer, call, count, position, new int[count + 2], new byte[count + 2]);
+        }
+
+        // The same, with the caller's arrays of count + 2 elements
+        static void BufferCall(BufferReadWrite buffer, string call, int count, long position, int[] ints, byte[] bytes)
+        {
             switch (call)
             {
                 case "Write(ArraySegment<T>)": buffer.Write(new ArraySegment<int>(ints, 1, count), position); break;
@@ -74,7 +80,12 @@ namespace SharedMemoryTests
 
         static void ArrayCall(SharedArray<int> array, string call, int count, int startIndex)
         {
-            var ints = new int[count + 2];
+            ArrayCall(array, call, count, startIndex, new int[count + 2]);
+        }
+
+        // The same, with the caller's array of count + 2 elements
+        static void ArrayCall(SharedArray<int> array, string call, int count, int startIndex, int[] ints)
+        {
             switch (call)
             {
                 case "Write(ArraySegment<T>)": array.Write(new ArraySegment<int>(ints, 1, count), startIndex); break;
@@ -126,6 +137,27 @@ namespace SharedMemoryTests
             return items;
         }
 
+        /// <summary>
+        /// Writes known elements at <paramref name="position"/> less one element, as many as <paramref name="count"/> and one
+        /// either side, which a write of <paramref name="count"/> elements at <paramref name="position"/> must leave.
+        /// </summary>
+        static T[] Around<T>(BufferReadWrite buffer, Func<int, T> make, int count, long position)
+            where T : struct
+        {
+            T[] around = Series(make, count + 2, 300);
+            buffer.Write(around, position - FastStructure.SizeOf<T>());
+            return around;
+        }
+
+        // The elements a write put at position, and the known ones either side of them, as Around wrote them
+        static void AssertWrittenWithin<T>(BufferReadWrite buffer, T[] around, T[] written, long position, string what)
+            where T : struct
+        {
+            var read = new T[written.Length + 2];
+            buffer.Read(read, position - FastStructure.SizeOf<T>());
+            CollectionAssert.AreEqual(new[] { around[0] }.Concat(written).Concat(new[] { around[around.Length - 1] }).ToArray(), read, what);
+        }
+
         static byte[] Bytes(int count, int first)
         {
             return Series(i => (byte)i, count, first);
@@ -141,7 +173,8 @@ namespace SharedMemoryTests
         /// <summary>
         /// A segment at an offset in its array, of ints, bytes and a structure holding a DateTime and a decimal: written with the
         /// segment call and read with today's array call, then written with the array call and read into a segment, at a position
-        /// one element in. The read leaves the destination's elements outside the segment as they were.
+        /// one element in. The write leaves the buffer's elements either side as they were, and the read the destination's
+        /// elements outside the segment.
         /// </summary>
         [TestMethod]
         [DataRow("int")]
@@ -165,11 +198,10 @@ namespace SharedMemoryTests
             using (var reader = new BufferReadWrite(name))
             {
                 long position = FastStructure.SizeOf<T>();
+                T[] around = Around(reader, make, 5, position);
                 T[] source = Series(make, 8, 1);
                 writer.Write(new ArraySegment<T>(source, 2, 5), position);
-                var read = new T[5];
-                reader.Read(read, position);
-                CollectionAssert.AreEqual(source.Skip(2).Take(5).ToArray(), read, "A segment's elements, read by the array call");
+                AssertWrittenWithin(reader, around, source.Skip(2).Take(5).ToArray(), position, "A segment's elements, read by the array call, and the elements either side");
 
                 T[] again = Series(make, 5, 100);
                 reader.Write(again, position);
@@ -184,7 +216,8 @@ namespace SharedMemoryTests
         /// <summary>
         /// Spans of bytes, read-only spans of bytes, spans of ints, stackalloc spans and spans of a structure holding a DateTime
         /// and a decimal, each written with the span call and read with today's array call, then written with the array call and
-        /// read into a span, at position 24. A read leaves the elements of the array outside the span as they were.
+        /// read into a span, at position 24 (the structures one structure in). A write leaves the buffer's elements either side
+        /// as they were, and a read the elements of the array outside the span.
         /// </summary>
         [TestMethod]
         [DataRow("Span<byte>")]
@@ -204,10 +237,9 @@ namespace SharedMemoryTests
                     case "Span<byte>":
                     {
                         byte[] source = Bytes(20, 1);
+                        byte[] around = Around(reader, i => (byte)i, 10, position);
                         writer.Write(source.AsSpan(3, 10), position);
-                        var read = new byte[10];
-                        reader.Read(read, position);
-                        CollectionAssert.AreEqual(source.Skip(3).Take(10).ToArray(), read, "A span's bytes, read by the array call");
+                        AssertWrittenWithin(reader, around, source.Skip(3).Take(10).ToArray(), position, "A span's bytes, read by the array call, and the bytes either side");
                         byte[] again = Bytes(10, 50);
                         reader.Write(again, position);
                         byte[] destination = Bytes(16, 200);
@@ -220,19 +252,17 @@ namespace SharedMemoryTests
                     {
                         byte[] source = Bytes(20, 1);
                         ReadOnlySpan<byte> readOnly = source;
+                        byte[] around = Around(reader, i => (byte)i, 12, position);
                         writer.Write(readOnly.Slice(5, 12), position);
-                        var read = new byte[12];
-                        reader.Read(read, position);
-                        CollectionAssert.AreEqual(source.Skip(5).Take(12).ToArray(), read, "A read-only span's bytes, read by the array call");
+                        AssertWrittenWithin(reader, around, source.Skip(5).Take(12).ToArray(), position, "A read-only span's bytes, read by the array call, and the bytes either side");
                         break;
                     }
                     case "Span<int>":
                     {
                         int[] source = Ints(9, 1);
+                        int[] around = Around(reader, i => i * 7 + 1, 6, position);
                         writer.Write(source.AsSpan(2, 6), position);
-                        var read = new int[6];
-                        reader.Read(read, position);
-                        CollectionAssert.AreEqual(source.Skip(2).Take(6).ToArray(), read, "A span's ints, read by the array call");
+                        AssertWrittenWithin(reader, around, source.Skip(2).Take(6).ToArray(), position, "A span's ints, read by the array call, and the ints either side");
                         int[] again = Ints(6, 50);
                         reader.Write(again, position);
                         int[] destination = Ints(8, 200);
@@ -246,10 +276,9 @@ namespace SharedMemoryTests
                         Span<byte> source = stackalloc byte[12];
                         for (int i = 0; i < source.Length; i++)
                             source[i] = (byte)(i + 31);
+                        byte[] around = Around(reader, i => (byte)i, 12, position);
                         writer.Write(source, position);
-                        var read = new byte[12];
-                        reader.Read(read, position);
-                        CollectionAssert.AreEqual(source.ToArray(), read, "A stackalloc span's bytes, read by the array call");
+                        AssertWrittenWithin(reader, around, source.ToArray(), position, "A stackalloc span's bytes, read by the array call, and the bytes either side");
                         byte[] again = Bytes(12, 90);
                         reader.Write(again, position);
                         Span<byte> destination = stackalloc byte[12];
@@ -260,15 +289,16 @@ namespace SharedMemoryTests
                     case "Span<Stamped>":
                     {
                         Stamped[] source = Stamped.Series(5, 1);
-                        writer.Write(source.AsSpan(1, 3), position);
-                        var read = new Stamped[3];
-                        reader.Read(read, position);
-                        CollectionAssert.AreEqual(source.Skip(1).Take(3).ToArray(), read, "A span's structures, read by the array call");
+                        // One structure in, so that the one before it fits
+                        long at = FastStructure.SizeOf<Stamped>();
+                        Stamped[] around = Around(reader, i => Stamped.Series(1, i)[0], 3, at);
+                        writer.Write(source.AsSpan(1, 3), at);
+                        AssertWrittenWithin(reader, around, source.Skip(1).Take(3).ToArray(), at, "A span's structures, read by the array call, and the structures either side");
                         Stamped[] again = Stamped.Series(3, 50);
-                        reader.Write(again, position);
+                        reader.Write(again, at);
                         Stamped[] destination = Stamped.Series(5, 200);
                         Stamped[] before = (Stamped[])destination.Clone();
-                        writer.Read(destination.AsSpan(1, 3), position);
+                        writer.Read(destination.AsSpan(1, 3), at);
                         CollectionAssert.AreEqual(before.Take(1).Concat(again).Concat(before.Skip(4)).ToArray(), destination, "The array call's structures, read into a span");
                         break;
                     }
@@ -317,8 +347,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// Another instance holds the read lock, which holds writes back, then the write lock, which holds reads back: the new
-        /// call waits at its gate for ReadWriteTimeout, 100 ms, then throws today's array call's TimeoutException; once the lock
-        /// is released it goes through.
+        /// call, of 4 elements and of none, waits at its gate for ReadWriteTimeout, set to 150 ms, then throws today's array
+        /// call's TimeoutException, having copied nothing either way; once the lock is released it goes through.
         /// </summary>
         [TestMethod]
         [DataRow("Write(ArraySegment<T>)")]
@@ -333,11 +363,30 @@ namespace SharedMemoryTests
         {
             string name = Guid.NewGuid().ToString();
             using (var owner = new BufferReadWrite(name, Size))
-            using (var opener = new BufferReadWrite(name))
+            using (var opener = new BufferReadWrite(name) { ReadWriteTimeout = GateTimeout })
             {
                 bool writes = Writes(call);
+                byte[] contents = Series(i => (byte)(i * 5 + 3), Size, 0);
+                owner.Write(contents);
                 Assert.IsTrue(writes ? owner.AcquireReadLock(0) : owner.AcquireWriteLock(0), "The owner's lock");
-                AssertTimesOutAsTheArrayCall(() => BufferArrayCall(opener, call, 4, 8), () => BufferCall(opener, call, 4, 8), call);
+                foreach (int count in new[] { 4, 0 })
+                {
+                    int[] ints = Ints(count + 2, 500);
+                    byte[] bytes = Bytes(count + 2, 50);
+                    int[] intsBefore = (int[])ints.Clone();
+                    byte[] bytesBefore = (byte[])bytes.Clone();
+                    string what = call + " of " + count;
+                    AssertTimesOutAsTheArrayCall(() => BufferArrayCall(opener, call, count, 8), () => BufferCall(opener, call, count, 8, ints, bytes), what);
+                    CollectionAssert.AreEqual(intsBefore, ints, what + ": the caller's elements");
+                    CollectionAssert.AreEqual(bytesBefore, bytes, what + ": the caller's bytes");
+                    if (writes)
+                    {
+                        // The owner's read lock lets its own reads through
+                        var after = new byte[Size];
+                        owner.Read(after);
+                        CollectionAssert.AreEqual(contents, after, what + ": the buffer");
+                    }
+                }
                 if (writes)
                     owner.ReleaseReadLock();
                 else
@@ -360,7 +409,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// After Close each new call throws ObjectDisposedException naming the buffer, as the array calls do.
+        /// After Close each new call, of 4 elements and of none, throws ObjectDisposedException naming the buffer, as the array
+        /// calls do.
         /// </summary>
         [TestMethod]
         [DataRow("Write(ArraySegment<T>)")]
@@ -378,8 +428,11 @@ namespace SharedMemoryTests
             using (var closed = new BufferReadWrite(name))
             {
                 closed.Close();
-                AssertDisposed(Thrown(() => BufferArrayCall(closed, call, 4, 8)), name, call + ": the array call");
-                AssertDisposed(Thrown(() => BufferCall(closed, call, 4, 8)), name, call);
+                foreach (int count in new[] { 4, 0 })
+                {
+                    AssertDisposed(Thrown(() => BufferArrayCall(closed, call, count, 8)), name, call + " of " + count + ": the array call");
+                    AssertDisposed(Thrown(() => BufferCall(closed, call, count, 8)), name, call + " of " + count);
+                }
             }
         }
 
@@ -450,6 +503,46 @@ namespace SharedMemoryTests
 
                 Assert.AreEqual("source", Assert.ThrowsExactly<ArgumentNullException>(() => array.Write(default(ArraySegment<int>))).ParamName, "SharedArray.Write of a default segment");
                 Assert.AreEqual("destination", Assert.ThrowsExactly<ArgumentNullException>(() => array.CopyTo(default(ArraySegment<int>))).ParamName, "SharedArray.CopyTo of a default segment");
+            }
+        }
+
+        /// <summary>
+        /// A default segment is refused before the gate and before the instance is looked at: ArgumentNullException naming the
+        /// parameter, at once at a closed gate, where the array calls wait first, and after Close.
+        /// </summary>
+        [TestMethod]
+        public void DefaultSegment_RefusedBeforeTheGateAndAfterClose()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new BufferReadWrite(name, Size))
+            using (var opener = new BufferReadWrite(name) { ReadWriteTimeout = GateTimeout })
+            using (var array = new SharedArray<int>(name + "-array", Length))
+            using (var arrayOpener = new SharedArray<int>(name + "-array") { ReadWriteTimeout = GateTimeout })
+            {
+                Action<string, string, Action> refused = (what, parameter, call) =>
+                {
+                    var clock = Stopwatch.StartNew();
+                    Assert.AreEqual(parameter, Assert.ThrowsExactly<ArgumentNullException>(call, what).ParamName, what);
+                    Assert.IsTrue(clock.ElapsedMilliseconds < GateLower, what + " took " + clock.ElapsedMilliseconds + " ms, as long as a wait at the gate");
+                };
+
+                Assert.IsTrue(owner.AcquireReadLock(0) && array.AcquireReadLock(0), "The owners' read locks");
+                refused("BufferReadWrite.Write at a closed gate", "source", () => opener.Write(default(ArraySegment<int>)));
+                refused("SharedArray.Write at a closed gate", "source", () => arrayOpener.Write(default(ArraySegment<int>)));
+                owner.ReleaseReadLock();
+                array.ReleaseReadLock();
+                Assert.IsTrue(owner.AcquireWriteLock(0) && array.AcquireWriteLock(0), "The owners' write locks");
+                refused("BufferReadWrite.Read at a closed gate", "destination", () => opener.Read(default(ArraySegment<int>)));
+                refused("SharedArray.CopyTo at a closed gate", "destination", () => arrayOpener.CopyTo(default(ArraySegment<int>)));
+                owner.ReleaseWriteLock();
+                array.ReleaseWriteLock();
+
+                opener.Close();
+                arrayOpener.Close();
+                refused("BufferReadWrite.Write after Close", "source", () => opener.Write(default(ArraySegment<int>)));
+                refused("BufferReadWrite.Read after Close", "destination", () => opener.Read(default(ArraySegment<int>)));
+                refused("SharedArray.Write after Close", "source", () => arrayOpener.Write(default(ArraySegment<int>)));
+                refused("SharedArray.CopyTo after Close", "destination", () => arrayOpener.CopyTo(default(ArraySegment<int>)));
             }
         }
 
@@ -531,8 +624,9 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// The new calls wait at the gate as the array calls do: with another instance holding the read lock, a write waits for
-        /// ReadWriteTimeout and throws today's TimeoutException, and with the write lock held, a read does.
+        /// The new calls wait at the gate as the array calls do: with another instance holding the read lock, a write of 4
+        /// elements or of none waits for ReadWriteTimeout, set to 150 ms, and throws today's TimeoutException, and with the write
+        /// lock held, a read does, having copied nothing either way.
         /// </summary>
         [TestMethod]
         [DataRow("Write(ArraySegment<T>)")]
@@ -545,11 +639,26 @@ namespace SharedMemoryTests
         {
             string name = Guid.NewGuid().ToString();
             using (var owner = new SharedArray<int>(name, Length))
-            using (var opener = new SharedArray<int>(name))
+            using (var opener = new SharedArray<int>(name) { ReadWriteTimeout = GateTimeout })
             {
                 bool writes = Writes(call);
+                int[] contents = Ints(Length, 1);
+                owner.Write(contents);
                 Assert.IsTrue(writes ? owner.AcquireReadLock(0) : owner.AcquireWriteLock(0), "The owner's lock");
-                AssertTimesOutAsTheArrayCall(() => ArrayArrayCall(opener, call, 4, 2), () => ArrayCall(opener, call, 4, 2), call);
+                foreach (int count in new[] { 4, 0 })
+                {
+                    int[] ints = Ints(count + 2, 500);
+                    int[] before = (int[])ints.Clone();
+                    string what = call + " of " + count;
+                    AssertTimesOutAsTheArrayCall(() => ArrayArrayCall(opener, call, count, 2), () => ArrayCall(opener, call, count, 2, ints), what);
+                    CollectionAssert.AreEqual(before, ints, what + ": the caller's elements");
+                    if (writes)
+                    {
+                        var after = new int[Length];
+                        owner.CopyTo(after);
+                        CollectionAssert.AreEqual(contents, after, what + ": the shared array");
+                    }
+                }
                 if (writes)
                     owner.ReleaseReadLock();
                 else
@@ -559,7 +668,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// After Close each new call throws ObjectDisposedException naming the array, as the array calls do.
+        /// After Close each new call, of 4 elements and of none, throws ObjectDisposedException naming the array, as the array
+        /// calls do.
         /// </summary>
         [TestMethod]
         [DataRow("Write(ArraySegment<T>)")]
@@ -575,8 +685,11 @@ namespace SharedMemoryTests
             using (var closed = new SharedArray<int>(name))
             {
                 closed.Close();
-                AssertDisposed(Thrown(() => ArrayArrayCall(closed, call, 4, 2)), name, call + ": the array call");
-                AssertDisposed(Thrown(() => ArrayCall(closed, call, 4, 2)), name, call);
+                foreach (int count in new[] { 4, 0 })
+                {
+                    AssertDisposed(Thrown(() => ArrayArrayCall(closed, call, count, 2)), name, call + " of " + count + ": the array call");
+                    AssertDisposed(Thrown(() => ArrayCall(closed, call, count, 2)), name, call + " of " + count);
+                }
             }
         }
 
@@ -599,7 +712,13 @@ namespace SharedMemoryTests
             using (var buffer = new BufferReadWrite(name, FastStructure.SizeOf<Stamped>() * 6))
             using (var peer = PeerProcess.StartOnNet10())
             {
-                Console.WriteLine("The peer: " + peer.Ok("runtime"));
+                string runtime = peer.Ok("runtime");
+                Console.WriteLine("The peer: " + runtime);
+                StringAssert.StartsWith(runtime, ".NET 10", "The peer's runtime");
+                Assert.IsFalse(runtime.Contains("unknown"), "The peer's copy of Stamped: " + runtime);
+                // A host named for the peer is the 32-bit one, whose run exists to copy the spans field by field
+                if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("SHAREDMEMORY_TEST_PEER_DOTNET")))
+                    StringAssert.EndsWith(runtime, "32-bit, copies Stamped field by field", "The peer on the host SHAREDMEMORY_TEST_PEER_DOTNET names");
                 peer.Ok("open readwrite " + name);
                 peer.Ok("writestamped 4 1");
                 var read = new Stamped[4];
