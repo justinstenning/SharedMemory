@@ -658,6 +658,45 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A 2-byte item read as ints, into 0 elements and into 1: the item holds no whole element, so it fits either
+        /// destination, the empty one included. Ok, with a length of 0, nothing copied and the item taken; the next read gets the
+        /// item after it whole.
+        /// </summary>
+        [TestMethod]
+        [DataRow("T[]", 0)]
+        [DataRow("T[]", 1)]
+        [DataRow("ArraySegment<T>", 0)]
+        [DataRow("ArraySegment<T>", 1)]
+#if LIBRARY_SPANS
+        [DataRow("Span<T>", 0)]
+        [DataRow("Span<T>", 1)]
+#endif
+        public void TryRead_ItemWithNoWholeElement_OkAndTaken(string call, int capacity)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var opener = new CircularBuffer(name))
+            {
+                byte[] item = Pattern(2, 1);
+                byte[] after = Pattern(8, 100);
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(item, TimeSpan.Zero));
+                Assert.AreEqual(CircularBufferStatus.Ok, owner.TryWrite(after, TimeSpan.Zero));
+
+                Read read = TryReadWith(call, opener, capacity, TimeSpan.Zero);
+                Assert.AreEqual(CircularBufferStatus.Ok, read.Status, call + " of " + capacity);
+                Assert.AreEqual(0, read.Length, call + " of " + capacity + ": no whole element");
+                Assert.IsTrue(read.Got.All(b => b == Untouched), call + " of " + capacity + ": nothing should be copied");
+                Assert.AreEqual(1, Queued(owner), call + " of " + capacity + ": the item is taken and the one after it left");
+
+                read = TryReadWith(call, opener, after.Length / sizeof(int), TimeSpan.Zero);
+                Assert.AreEqual(CircularBufferStatus.Ok, read.Status, call + ": the next read");
+                Assert.AreEqual(after.Length / sizeof(int), read.Length, call + ": the next read");
+                CollectionAssert.AreEqual(after, read.Got, call + ": the item after, whole");
+                Assert.AreEqual(0, Queued(owner), call + ": the ring is empty");
+            }
+        }
+
+        /// <summary>
         /// TryRead(out T) of an item bigger than T: TooSmall with its size, and the item stays; of one shorter than T: Ok with its
         /// size, reading T as Read(out T) does; of one of T's size: Ok.
         /// </summary>
