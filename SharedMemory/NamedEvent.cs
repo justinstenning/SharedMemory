@@ -60,15 +60,15 @@ namespace SharedMemory
         /// <param name="name">The event's name.</param>
         /// <param name="initialState">Whether a newly created event starts signalled.</param>
         /// <param name="mode">Whether a newly created event resets itself after releasing one waiter.</param>
-        /// <param name="folder">The folder that holds the event's file on Linux, ending in <c>/</c>, or null for /dev/shm (<see cref="OpenOptions.Folder"/>).
-        /// Windows ignores it.</param>
+        /// <param name="folder">The folder that holds the event's file on Linux, and its lock folders on macOS, ending in <c>/</c>, or null for /dev/shm
+        /// and /var/tmp (<see cref="OpenOptions.Folder"/>). Windows ignores it.</param>
         internal static NamedEvent CreateOrOpen(string name, bool initialState, EventResetMode mode, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
                 return new NamedEvent(null) { _linuxEvent = LinuxEvent.CreateOrOpen(name, initialState, mode, folder) };
             if (MacSharedObject.IsSupported)
-                return new NamedEvent(null) { _macEvent = MacEvent.CreateOrOpen(name, initialState, mode) };
+                return new NamedEvent(null) { _macEvent = MacEvent.CreateOrOpen(name, initialState, mode, folder) };
             if (!OperatingSystem.IsWindows())
                 throw PlatformSupport.NotSupported("named events");
 #endif

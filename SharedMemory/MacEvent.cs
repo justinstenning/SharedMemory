@@ -89,15 +89,17 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates the event, or opens it if somebody holds it, as a named <see cref="EventWaitHandle"/> does.
+        /// Creates the event, or opens it if somebody holds it, as a named <see cref="EventWaitHandle"/> does: its lock file in a lock folder under
+        /// <paramref name="root"/>, or /var/tmp for null.
         /// </summary>
         /// <exception cref="PlatformNotSupportedException">macOS lacks <c>os_sync_wait_on_address</c> and the calls beside it: it is older than 14.4.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="IOException">The event has another format version, there is no memory for a new one, or its lock file is not one this version reads.</exception>
         /// <exception cref="WaitHandleCannotBeOpenedException">What somebody holds under the name is not an event.</exception>
         /// <exception cref="FileNotFoundException">The object a held lock file names is gone: launchd removes a user's objects when the user logs out.</exception>
         /// <exception cref="UnauthorizedAccessException">The lock folder or the lock file under the name is not private to this user.</exception>
         [SupportedOSPlatform("macos")]
-        internal static MacEvent CreateOrOpen(string name, bool initialState, EventResetMode mode)
+        internal static MacEvent CreateOrOpen(string name, bool initialState, EventResetMode mode, string root = null)
         {
             if (OsSync.Unsupported != null)
                 throw PlatformSupport.NotSupported("named events", OsSync.Unsupported);
@@ -108,7 +110,7 @@ namespace SharedMemory
             BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(ModeOffset), mode == EventResetMode.ManualReset ? ManualReset : AutoReset);
             BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(StateOffset), initialState ? 1 : 0);
 
-            MacSharedObject shared = MacSharedObject.CreateOrOpen(name, contents);
+            MacSharedObject shared = MacSharedObject.CreateOrOpen(name, contents, root);
             try
             {
                 bool manualReset = ReadMode(shared, name);

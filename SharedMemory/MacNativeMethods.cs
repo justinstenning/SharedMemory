@@ -57,6 +57,7 @@ namespace SharedMemory
         internal const int EINTR = 4;
         internal const int EACCES = 13;
         internal const int EEXIST = 17;
+        internal const int ENOTDIR = 20;
         internal const int EWOULDBLOCK = 35;
         internal const int ETIMEDOUT = 60;
 

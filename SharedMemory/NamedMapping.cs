@@ -39,7 +39,7 @@ namespace SharedMemory
     /// <para>On Linux x64 and arm64 the net10.0 build maps a file in /dev/shm, which this type holds open and removes when the last process
     /// lets go of it (<c>LinuxSharedFile</c>). <see cref="File"/> comes from <c>MemoryMappedFile.CreateFromFile</c>
     /// on a second descriptor of that file, so <see cref="SharedBuffer"/> maps its views as on Windows.</para>
-    /// <para>On macOS the net10.0 build maps an <c>shm_open</c> object, which a lock file under /var/tmp names (<c>MacSharedObject</c>).
+    /// <para>On macOS the net10.0 build maps an <c>shm_open</c> object, which a lock file under /var/tmp, or under the options' folder, names (<c>MacSharedObject</c>).
     /// No <see cref="MemoryMappedFile"/> can be made from it, so <see cref="File"/> is null, and <see cref="SharedBuffer"/> works from
     /// <c>Memory</c> and <c>Pointer</c> instead (<c>MapsWithoutFile</c>).</para>
     /// <para>Elsewhere the net10.0 build throws <see cref="PlatformNotSupportedException"/>, naming the platform. The other builds leave it to
@@ -62,8 +62,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name.</param>
         /// <param name="size">The size in bytes.</param>
-        /// <param name="folder">The folder that holds the memory's file on Linux, ending in <c>/</c>, or null for /dev/shm
-        /// (<see cref="OpenOptions.Folder"/>). Windows ignores it.</param>
+        /// <param name="folder">The folder that holds the memory's file on Linux, and its lock folders on macOS, ending in <c>/</c>, or null for
+        /// /dev/shm and /var/tmp (<see cref="OpenOptions.Folder"/>). Windows ignores it.</param>
         /// <exception cref="System.IO.IOException">The name is already in use.</exception>
         internal static NamedMapping CreateNew(string name, long size, string folder = null)
         {
@@ -71,7 +71,7 @@ namespace SharedMemory
             if (LinuxSharedFile.IsSupported)
                 return Map(LinuxSharedFile.Create(name, size, folder), size);
             if (MacSharedObject.IsSupported)
-                return Map(MacSharedObject.Create(name, size));
+                return Map(MacSharedObject.Create(name, size, folder));
             if (!OperatingSystem.IsWindows())
                 throw PlatformSupport.NotSupported("named shared memory");
 #endif
@@ -96,7 +96,7 @@ namespace SharedMemory
             }
             if (MacSharedObject.IsSupported)
             {
-                MacSharedObject macObject = MacSharedObject.TryCreate(name, size);
+                MacSharedObject macObject = MacSharedObject.TryCreate(name, size, folder);
                 return macObject == null ? null : Map(macObject);
             }
             if (!OperatingSystem.IsWindows())
@@ -150,7 +150,7 @@ namespace SharedMemory
             if (LinuxSharedFile.IsSupported)
                 return Map(LinuxSharedFile.Open(name, folder), 0);
             if (MacSharedObject.IsSupported)
-                return Map(MacSharedObject.Open(name));
+                return Map(MacSharedObject.Open(name, folder));
             if (!OperatingSystem.IsWindows())
                 throw PlatformSupport.NotSupported("named shared memory");
 #endif

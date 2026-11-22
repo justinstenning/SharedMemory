@@ -479,8 +479,9 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// The folder of the instance's files on Linux, from <see cref="SharedMemoryOptions.UnixDirectory"/>, ending in <c>/</c>, or null for
-        /// /dev/shm: for a subclass in this library, whose events go in the same folder as its buffer. Set once the base constructor has run.
+        /// The folder of the instance's files on Linux, and of its lock folders on macOS, from <see cref="SharedMemoryOptions.UnixDirectory"/>, ending
+        /// in <c>/</c>, or null for /dev/shm and /var/tmp: for a subclass in this library, whose events go in the same folder as its buffer. Set once the
+        /// base constructor has run.
         /// </summary>
         internal string UnixFolder
         {
@@ -1032,14 +1033,15 @@ namespace SharedMemory
         /// <param name="info">What the header said, or null if nothing has the name.</param>
         /// <returns>true if a buffer has the name in that folder, ready or not; false if nothing has it there.</returns>
         /// <remarks>
-        /// <para>On Linux the buffer is looked for in <see cref="SharedMemoryOptions.UnixDirectory"/>, or in /dev/shm when it is null; a
-        /// buffer whose last holder died without closing it is removed, as any open removes it, and this returns false. Windows
+        /// <para>On Linux the buffer is looked for in <see cref="SharedMemoryOptions.UnixDirectory"/>, or in /dev/shm when it is null, and on
+        /// macOS through its lock file in the lock folders there, or under /var/tmp; a buffer whose last holder died without closing it is
+        /// removed, as any open removes it, and this returns false. Windows
         /// checks the value and otherwise ignores it, giving what the overload without options gives.</para>
         /// </remarks>
         /// <exception cref="ArgumentException"><paramref name="name"/> is null or empty. -or- <see cref="SharedMemoryOptions.UnixDirectory"/>
         /// is not an absolute path: it is empty, does not start with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
-        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux, the folder does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The buffer cannot be opened by this user.</exception>
         /// <exception cref="PlatformNotSupportedException">This build has no named shared memory on this platform.</exception>
         /// <exception cref="System.IO.IOException">The buffer's name could not be opened for another reason.</exception>

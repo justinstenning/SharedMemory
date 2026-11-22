@@ -40,8 +40,8 @@ using static SharedMemory.MacNativeMethods;
 namespace SharedMemory
 {
     /// <summary>
-    /// A buffer's or an event's memory on macOS: an <c>shm_open</c> object, mapped, and the lock file under /var/tmp that names it, which this process holds with a
-    /// shared <c>flock</c> until it is disposed or finalised.
+    /// A buffer's or an event's memory on macOS: an <c>shm_open</c> object, mapped, and the lock file that names it, which this process holds with a
+    /// shared <c>flock</c> until it is disposed or finalised. The lock files are in lock folders under /var/tmp, or under the folder the options name.
     /// </summary>
     /// <remarks>
     /// <para>An object cannot be locked, listed, or told apart from a newer one of the same name: <c>flock</c> on it gives <c>ENOTSUP</c>, and its
@@ -165,30 +165,34 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates the object for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, and its lock file.
+        /// Creates the object for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, and its lock file, in a lock folder under
+        /// <paramref name="root"/>, or /var/tmp for null.
         /// </summary>
         /// <exception cref="IOException">The name is in use, or there is no memory for the object.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The lock folder or a lock file under the name is not private to this user.</exception>
         [SupportedOSPlatform("macos")]
-        internal static MacSharedObject Create(string name, long size)
+        internal static MacSharedObject Create(string name, long size, string root = null)
         {
-            MacSharedObject created = TryCreate(name, size);
+            MacSharedObject created = TryCreate(name, size, root);
             if (created == null)
-                throw new IOException("The shared memory name '" + name + "' is already in use (" + UnixFiles.LockFolder(name, GetEffectiveUserId()) + UnixFiles.LockFileName(name) + ").");
+                throw new IOException("The shared memory name '" + name + "' is already in use (" + UnixFiles.LockFolder(name, GetEffectiveUserId(), root) + UnixFiles.LockFileName(name) + ").");
             return created;
         }
 
         /// <summary>
-        /// Creates the object for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, and its lock file, or returns null if the name is in use.
+        /// Creates the object for <paramref name="name"/>, <paramref name="size"/> bytes of zeros, and its lock file, in a lock folder under
+        /// <paramref name="root"/>, or /var/tmp for null, or returns null if the name is in use there.
         /// </summary>
         /// <exception cref="IOException">There is no memory for the object.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The lock folder or a lock file under the name is not private to this user.</exception>
         [SupportedOSPlatform("macos")]
-        internal static MacSharedObject TryCreate(string name, long size)
+        internal static MacSharedObject TryCreate(string name, long size, string root = null)
         {
             uint uid = GetEffectiveUserId();
             bool perUser = !UnixFiles.IsGlobal(name);
-            string folder = Folder(name, uid, perUser, true);
+            string folder = Folder(name, uid, perUser, true, root);
             string path = folder + UnixFiles.LockFileName(name);
             string temporary = folder + UnixFiles.TemporaryPrefix + RandomName();
             string objectName = "/SM" + RandomName();
@@ -255,17 +259,19 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Opens the object another instance created for <paramref name="name"/>, through its lock file.
+        /// Opens the object another instance created for <paramref name="name"/>, through its lock file in a lock folder under <paramref name="root"/>,
+        /// or /var/tmp for null.
         /// </summary>
-        /// <exception cref="FileNotFoundException">No buffer exists under the name.</exception>
+        /// <exception cref="FileNotFoundException">No buffer exists under the name there.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The lock folder or the lock file under the name is not private to this user.</exception>
         [SupportedOSPlatform("macos")]
-        internal static MacSharedObject Open(string name)
+        internal static MacSharedObject Open(string name, string root = null)
         {
             uint uid = GetEffectiveUserId();
             bool perUser = !UnixFiles.IsGlobal(name);
-            string folder = Folder(name, uid, perUser, false);
-            string path = (folder ?? UnixFiles.LockFolder(name, uid)) + UnixFiles.LockFileName(name);
+            string folder = Folder(name, uid, perUser, false, root);
+            string path = (folder ?? UnixFiles.LockFolder(name, uid, root)) + UnixFiles.LockFileName(name);
             if (folder == null)
                 throw NotFound(name, path);
 
@@ -321,17 +327,18 @@ namespace SharedMemory
         /// <remarks>
         /// Only a create makes an object. One that loses the race to publish its lock file opens the winner's, and keeps its own object and temporary
         /// lock file for another attempt until it returns. An opener maps the whole object; one of 0 bytes is not mapped, and its
-        /// <see cref="Memory"/> is empty.
+        /// <see cref="Memory"/> is empty. The lock file is in a lock folder under <paramref name="root"/>, or /var/tmp for null.
         /// </remarks>
         /// <exception cref="IOException">There is no memory for a new object, or the lock file under the name is not one this version reads.</exception>
         /// <exception cref="FileNotFoundException">The object a held lock file names is gone.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
         /// <exception cref="UnauthorizedAccessException">The lock folder or the lock file under the name is not private to this user.</exception>
         [SupportedOSPlatform("macos")]
-        internal static MacSharedObject CreateOrOpen(string name, byte[] contents)
+        internal static MacSharedObject CreateOrOpen(string name, byte[] contents, string root = null)
         {
             uint uid = GetEffectiveUserId();
             bool perUser = !UnixFiles.IsGlobal(name);
-            string folder = Folder(name, uid, perUser, true);
+            string folder = Folder(name, uid, perUser, true, root);
             string path = folder + UnixFiles.LockFileName(name);
             string temporary = null;
             string objectName = null;
@@ -464,8 +471,9 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// The lock folder for <paramref name="name"/>, with its trailing slash, after checking that this process may use it (<see cref="UnixFiles.FolderRefusal"/>).
-        /// With <paramref name="create"/>, makes it if it is missing; without, returns null if it is missing.
+        /// The lock folder for <paramref name="name"/> under <paramref name="root"/>, or /var/tmp for null, with its trailing slash, after checking that this
+        /// process may use it (<see cref="UnixFiles.FolderRefusal"/>). With <paramref name="create"/>, makes it if it is missing; without, returns null if it
+        /// is missing. A root that is given is looked at first, each time, following links, and is never made.
         /// </summary>
         /// <remarks>
         /// <c>mkdir</c> applies the umask, so a new folder is given its mode with <c>chmod</c> afterwards. A global folder of this user's with another mode
@@ -473,9 +481,12 @@ namespace SharedMemory
         /// that one began. Another user's process may be between its two calls, so another user's global folder with the wrong mode is looked at again
         /// every 10 ms for up to a second before it is refused.
         /// </remarks>
-        static string Folder(string name, uint uid, bool perUser, bool create)
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
+        static string Folder(string name, uint uid, bool perUser, bool create, string root)
         {
-            string folder = UnixFiles.LockFolder(name, uid);
+            if (root != null)
+                CheckRoot(root, name);
+            string folder = UnixFiles.LockFolder(name, uid, root);
             // Without the slash, so that lstat describes a symbolic link rather than what it leads to.
             string path = folder.Substring(0, folder.Length - 1);
             ushort mode = perUser ? PerUserFolder : GlobalFolder;
@@ -512,7 +523,8 @@ namespace SharedMemory
                 bool isFolder = (status.Mode & 0xF000) == 0x4000;
                 if (!perUser && isFolder && status.Uid == uid && !repaired)
                 {
-                    // This user's: only this user or root can rename or replace it in /var/tmp, so the path still names the folder lstat saw.
+                    // This user's: in /var/tmp, which is sticky, only this user or root can rename or replace it, so the path still names the folder lstat
+                    // saw. Under another root that holds while nobody else can write the root, or it is sticky too.
                     if (Chmod(path, GlobalFolder) != 0)
                         throw Failure(Marshal.GetLastPInvokeError(), "set the mode of", path);
                     repaired = true;
@@ -522,6 +534,30 @@ namespace SharedMemory
                     throw new UnauthorizedAccessException("SharedMemory will not use " + path + " for '" + name + "': " + refusal + ".");
                 Thread.Sleep(10);
             }
+        }
+
+        /// <summary>
+        /// Checks that <paramref name="root"/>, the folder given to hold the lock folders, is a folder, following links. A missing one is not waited for,
+        /// and is never made.
+        /// </summary>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="root"/> does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The root cannot be reached by this user.</exception>
+        static void CheckRoot(string root, string name)
+        {
+            Stat status;
+            int result;
+            int error;
+            do
+            {
+                // With its trailing slash, so that a regular file gives ENOTDIR
+                result = PathStatus(root, &status);
+                error = result != 0 ? Marshal.GetLastPInvokeError() : 0;
+            }
+            while (error == EINTR);
+            if (error == ENOENT || error == ENOTDIR || (result == 0 && (status.Mode & 0xF000) != 0x4000))
+                throw new DirectoryNotFoundException("The folder '" + root + "' for shared memory '" + name + "' does not exist or is not a folder.");
+            if (result != 0)
+                throw Failure(error, "read the status of the folder", root);
         }
 
         /// <summary>

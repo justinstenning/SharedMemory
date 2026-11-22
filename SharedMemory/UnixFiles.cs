@@ -33,7 +33,8 @@ namespace SharedMemory
 {
     /// <summary>
     /// The rules for SharedMemory's files on Unix: which file a name maps to, and which files found under a name may be used. On Linux the file is the
-    /// memory itself, in /dev/shm; on macOS it is a lock file under /var/tmp, which names the <c>shm_open</c> object that holds the memory.
+    /// memory itself, in /dev/shm or the folder the options name; on macOS it is a lock file under /var/tmp or that folder, which names the <c>shm_open</c>
+    /// object that holds the memory.
     /// </summary>
     /// <remarks>
     /// Every build compiles this, so that its tests run on every OS. Only the net10.0 build uses it, on Unix.
@@ -67,8 +68,8 @@ namespace SharedMemory
         internal const int HashCharacters = 26;
 
         /// <summary>
-        /// The folder that holds the macOS lock folders. Not /tmp, whose nightly cleaner deletes files whose three times are all over 3 days old,
-        /// held or not, and nothing a holder does moves a lock file's times.
+        /// The folder that holds the macOS lock folders when the options name none. Not /tmp, whose nightly cleaner deletes files whose three times
+        /// are all over 3 days old, held or not, and nothing a holder does moves a lock file's times.
         /// </summary>
         internal const string LockRoot = "/var/tmp/";
 
@@ -137,11 +138,14 @@ namespace SharedMemory
 
         /// <summary>
         /// The folder of the macOS lock file for <paramref name="name"/> in a process whose effective user ID is <paramref name="uid"/>, with its
-        /// trailing slash: <c>/var/tmp/.SharedMemory-global/</c> for <c>Global\X</c>, and <c>/var/tmp/.SharedMemory-uid{uid}/</c> for <c>Local\X</c> or <c>X</c>.
+        /// trailing slash: <c>{root}.SharedMemory-global/</c> for <c>Global\X</c>, and <c>{root}.SharedMemory-uid{uid}/</c> for <c>Local\X</c> or <c>X</c>.
         /// </summary>
+        /// <param name="name">The buffer's or event's name.</param>
+        /// <param name="uid">The effective user ID of the process.</param>
+        /// <param name="root">The folder that holds the lock folders, ending in <c>/</c> (<see cref="Folder"/>), or null for <see cref="LockRoot"/>.</param>
         internal static string LockFolder(string name, uint uid, string root = null)
         {
-            return LockRoot + (IsGlobal(name) ? ".SharedMemory-global/" : ".SharedMemory-uid" + uid.ToString(CultureInfo.InvariantCulture) + "/");
+            return (root ?? LockRoot) + (IsGlobal(name) ? ".SharedMemory-global/" : ".SharedMemory-uid" + uid.ToString(CultureInfo.InvariantCulture) + "/");
         }
 
         /// <summary>
