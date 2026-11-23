@@ -31,6 +31,8 @@ The constructor that takes a size creates a buffer, and the one that takes only 
 
 `BufferReadWrite`, `SharedArray<T>` and `CircularBuffer` also have constructors that take options: a `SharedMemoryOptions`, or a `CircularBufferOptions` for a `CircularBuffer`. With `OpenMode` set to `SharedMemoryOpenMode.CreateOrOpen`, the constructor that takes a size creates the buffer if the name is free, and otherwise opens the one that's there, once it has checked that it's the same kind with the same sizes. If that buffer's owner had closed it, as when your producer restarts while your consumer still has it open, your instance takes it over and becomes its owner, and `ShuttingDown` turns false again in every process. A reader that gets 0 while `ShuttingDown` is true should wait a little and read again. With `OpenTimeout` set, the constructor that takes only a name waits up to that long for the buffer to appear and be ready, so your consumer can start before your producer, and in every build but the .NET Framework 3.5 one `OpenCancellationToken` lets you stop waiting. `SharedBuffer.TryGetInfo` tells you a buffer's kind and sizes without opening it.
 
+In every build but the .NET Framework 3.5 one, `CircularBuffer.TryRead` and `TryWrite` take a `TimeSpan` timeout and an optional `CancellationToken`, and return a `CircularBufferStatus` that tells you whether the call timed out or found the buffer closed, as the `CircularBuffer` example shows. `TryAcquireReadLock` and `TryAcquireWriteLock` take the same timeout and token, `BufferReadWrite` and `SharedArray<T>` read and write `ArraySegment<T>`s as well as arrays, and in the .NET Standard 2.1 and .NET 10 builds `CircularBuffer`, `BufferReadWrite` and `SharedArray<T>` read and write spans too.
+
 The examples use top-level statements and `using var`. A .NET Framework project defaults to C# 7.3, so there set `<LangVersion>9.0</LangVersion>` or later in the project file, or move the code into `Main` and use `using` blocks.
 
 ### SharedArray
@@ -149,9 +151,9 @@ using var producer = new CircularBuffer("MyChannel", nodeCount: 16, nodeBufferSi
 
 foreach (string text in new[] { "hello", "world" })
 {
-    // Pass the timeout by name. A bare number here would be the index to start from in the array.
-    // Write returns the number of bytes it wrote, or 0 if no node came free in time.
-    if (producer.Write(Encoding.UTF8.GetBytes(text), timeout: 1000) == 0)
+    // TryWrite waits up to a second for a free node. It writes the whole message, or throws if the message
+    // is bigger than a node.
+    if (producer.TryWrite(Encoding.UTF8.GetBytes(text), TimeSpan.FromSeconds(1)) != CircularBufferStatus.Ok)
         Console.WriteLine("The buffer stayed full for a second");
 }
 
@@ -172,12 +174,13 @@ var message = new byte[consumer.NodeBufferSize];
 
 while (true)
 {
-    // Read returns the number of bytes it read, or 0 if nothing arrived in time
-    int length = consumer.Read(message, timeout: 1000);
-    if (length > 0)
+    CircularBufferStatus status = consumer.TryRead(message, out int length, TimeSpan.FromSeconds(1));
+    if (status == CircularBufferStatus.Ok)
         Console.WriteLine(Encoding.UTF8.GetString(message, 0, length));
-    else if (consumer.ShuttingDown)
+    else if (status == CircularBufferStatus.Closed)
         break;   // the producer has closed the buffer, and nothing is left in it
+    // TimedOut means nothing arrived within the second, so look again. TooSmall can't happen here,
+    // because message holds a whole node.
 }
 ```
 
@@ -346,9 +349,11 @@ Broadcasting, where every reader sees every item, is on the roadmap as a mode of
 
 A `CircularBuffer` created with `nodeCount` nodes holds at most `nodeCount - 1` unread items, because one node always stays free. A writer that finds no free node waits for a reader, up to its timeout, and then returns 0.
 
+`Read` into an array smaller than the next item copies what fits and drops the rest of the item. `TryRead` returns `TooSmall` instead, with the item's size in `length`, and leaves the item in the buffer for a read that has room for it, apart from one race between several readers that its documentation describes.
+
 A write that writes nothing still takes a node: `Write(new byte[0])`, a `Write(Func)` callback that returns 0, or one that throws. Readers skip these empty nodes and go on to the next item, within their timeout, so `Read` never returns 0 for one and never calls your `Read(Func)` callback on one. Readers using a version before 2.4.0 don't skip empty nodes: `Read(byte[])`, `Read<T>(T[])` and `Read(IntPtr)` return 0 for one, `Read<T>(out T)` returns the bytes the node held before, and `Read(Func)` calls your callback on it.
 
-When a `CircularBuffer`'s owner closes it, `ShuttingDown` turns true for every other instance that has it open. The owner is the instance that created the buffer, or one that took it over. Your readers still get the items left in the buffer, and your writers can still write while there's room. But once there's nothing to read, or no room, `Read` and `Write` return 0 straight away instead of waiting out their timeout. So a loop that reads or writes until the owner goes should check `ShuttingDown`, or it will spin. A `Read` or `Write` that's waiting when you close the instance it's called on returns 0 too.
+When a `CircularBuffer`'s owner closes it, `ShuttingDown` turns true for every other instance that has it open. The owner is the instance that created the buffer, or one that took it over. Your readers still get the items left in the buffer, and your writers can still write while there's room. But once there's nothing to read, or no room, `Read` and `Write` return 0 straight away instead of waiting out their timeout. So a loop that reads or writes until the owner goes should check `ShuttingDown`, or it will spin. A `Read` or `Write` that's waiting when you close the instance it's called on returns 0 too. `TryRead` and `TryWrite` return `Closed` in both cases, so a loop of them needs no `ShuttingDown` check.
 
 ### Read and write locks
 
