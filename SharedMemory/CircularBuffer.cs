@@ -1456,7 +1456,10 @@ namespace SharedMemory
         /// while it waited. Nothing was written.</exception>
         /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
-        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>.</remarks>
+        /// <remarks>As <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/>. Before C# 14, a <see cref="Span{T}"/> argument does
+        /// not infer <typeparamref name="T"/> here: pass a <see cref="ReadOnlySpan{T}"/>, or name <typeparamref name="T"/>, as in
+        /// <c>TryWrite&lt;int&gt;(span, timeout)</c>. A span of bytes needs neither, since it converts to
+        /// <see cref="TryWrite(ReadOnlySpan{byte}, TimeSpan, CancellationToken)"/>.</remarks>
         public CircularBufferStatus TryWrite<T>(ReadOnlySpan<T> source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
             where T : struct
         {
