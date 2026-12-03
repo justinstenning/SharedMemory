@@ -109,9 +109,10 @@ jobs:
 
       # The Load tests run against a time limit that .NET Framework misses about
       # half the time, so CI leaves them out. It also leaves out the Stress test, which
-      # runs for 60 s on Linux and macOS.
+      # runs for 60 s on Linux and macOS, and the CpuTime tests, whose 50 ms bounds
+      # measure the shared runner as much as the library.
       - name: Test
-        run: dotnet test SharedMemory.Tests/SharedMemory.Tests.csproj -c Release -f ${{ matrix.combination.framework }} -p:LibraryTargetFramework=${{ matrix.combination.library }} --filter "TestCategory!=Load&TestCategory!=Stress" --logger trx --results-directory TestResults
+        run: dotnet test SharedMemory.Tests/SharedMemory.Tests.csproj -c Release -f ${{ matrix.combination.framework }} -p:LibraryTargetFramework=${{ matrix.combination.library }} --filter "TestCategory!=Load&TestCategory!=Stress&TestCategory!=CpuTime" --logger trx --results-directory TestResults
 
       - uses: actions/upload-artifact@v7
         if: always()

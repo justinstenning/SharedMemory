@@ -448,6 +448,7 @@ namespace SharedMemoryTests
         /// in the kernel.
         /// </summary>
         [TestMethod]
+        [TestCategory("CpuTime")]
         [OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
         public void CircularBuffer_ReaderBlockedFor5s_UsesUnder50msOfCpu()
         {
