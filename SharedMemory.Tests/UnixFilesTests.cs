@@ -377,5 +377,84 @@ namespace SharedMemoryTests
             Assert.AreEqual("/var/tmp/.SharedMemory-uid502/" + new string('k', 200) + "~D2IPKYW2BKLJKUWLIESPIIQ2TU",
                 UnixFiles.LockFolder(election, MacUid) + UnixFiles.LockFileName(election));
         }
+
+        /// <summary>
+        /// The folder a UnixDirectory value names is the value as given, with one / added when it does not end with one.
+        /// </summary>
+        [TestMethod]
+        [DataRow("/srv/shm", "/srv/shm/")]
+        [DataRow("/srv/shm/", "/srv/shm/")]
+        [DataRow("/", "/")]
+        [DataRow("/dev/shm", "/dev/shm/")]
+        [DataRow("//srv//shm", "//srv//shm/")]
+        [DataRow("/srv/shm//", "/srv/shm//")]
+        [DataRow("/srv/../shm", "/srv/../shm/")]
+        [DataRow("/srv/a b", "/srv/a b/")]
+        public void Directory_Folder_TheValueWithOneSlash(string directory, string folder)
+        {
+            Assert.AreEqual(folder, UnixFiles.Folder(directory));
+        }
+
+        /// <summary>
+        /// No UnixDirectory, no folder: the backends' own.
+        /// </summary>
+        [TestMethod]
+        public void Directory_Null_NoFolder()
+        {
+            Assert.IsNull(UnixFiles.Folder(null));
+        }
+
+        /// <summary>
+        /// A value that is not an absolute path is refused with ArgumentException naming options, the argument that carries it:
+        /// empty, relative, a Windows path, a space before the /, or one holding a NUL character.
+        /// </summary>
+        [TestMethod]
+        [DataRow("empty")]
+        [DataRow("shm")]
+        [DataRow("./shm")]
+        [DataRow("~/shm")]
+        [DataRow("C:\\shm")]
+        [DataRow(" /srv/shm")]
+        [DataRow("NUL")]
+        public void Directory_NotAnAbsolutePath_Refused(string row)
+        {
+            var e = Assert.ThrowsExactly<ArgumentException>(() => UnixFiles.Folder(UnixDirectoryTests.Malformed(row)));
+            Assert.AreEqual("options", e.ParamName);
+            StringAssert.Contains(e.Message, "UnixDirectory must be an absolute path");
+        }
+
+        /// <summary>
+        /// The specification's samples of Linux paths in a directory, uid 1000, the directory given as /srv/shm and as /srv/shm/:
+        /// a buffer, a Global\ one, an event and an RpcBuffer's election file. The names are today's; only the folder changes.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TEST", "/srv/shm/SharedMemory.u1000.TEST")]
+        [DataRow("Local\\TEST", "/srv/shm/SharedMemory.u1000.TEST")]
+        [DataRow("Global\\TEST", "/srv/shm/SharedMemory.global.TEST")]
+        [DataRow("TEST_evt_dataexists", "/srv/shm/SharedMemory.u1000.TEST_evt_dataexists")]
+        [DataRow("TESTSharedMemory_OwnerMutex", "/srv/shm/SharedMemory.u1000.TESTSharedMemory_OwnerMutex")]
+        public void Directory_LinuxSpecificationSamples(string name, string expected)
+        {
+            Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm") + UnixFiles.FileName(name, Uid), "/srv/shm");
+            Assert.AreEqual(expected, UnixFiles.Folder("/srv/shm/") + UnixFiles.FileName(name, Uid), "/srv/shm/");
+        }
+
+        /// <summary>
+        /// The specification's samples of macOS lock files under a directory, uid 502, the directory given as /opt/app/shm/ and
+        /// as /opt/app/shm: a buffer, a Global\ one, an event and an RpcBuffer's election file. The directory replaces /var/tmp/
+        /// as the root of the lock folders and nothing else changes; no directory keeps /var/tmp/.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TEST", "/opt/app/shm/.SharedMemory-uid502/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("Local\\TEST", "/opt/app/shm/.SharedMemory-uid502/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("Global\\TEST", "/opt/app/shm/.SharedMemory-global/TEST~STXALEZV4WD6KAOMJP4QME7AQF")]
+        [DataRow("TEST_evt_dataexists", "/opt/app/shm/.SharedMemory-uid502/TEST_evt_dataexists~SFP4VEMNC5AD2MPUBLL6FURVDV")]
+        [DataRow("TESTSharedMemory_OwnerMutex", "/opt/app/shm/.SharedMemory-uid502/TESTSharedMemory_OwnerMutex~VJ33EFFCK7FMRAC3V7PKAIYOC2")]
+        public void Directory_MacSpecificationSamples(string name, string expected)
+        {
+            Assert.AreEqual(expected, UnixFiles.LockFolder(name, MacUid, UnixFiles.Folder("/opt/app/shm/")) + UnixFiles.LockFileName(name), "/opt/app/shm/");
+            Assert.AreEqual(expected, UnixFiles.LockFolder(name, MacUid, UnixFiles.Folder("/opt/app/shm")) + UnixFiles.LockFileName(name), "/opt/app/shm");
+            Assert.AreEqual("/var/tmp/" + expected.Substring("/opt/app/shm/".Length), UnixFiles.LockFolder(name, MacUid, null) + UnixFiles.LockFileName(name), "no directory");
+        }
     }
 }

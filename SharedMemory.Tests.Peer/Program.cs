@@ -7,7 +7,7 @@ namespace SharedMemoryTests.Peer
     /// <summary>
     /// The second process in the two-process tests (PeerProcess in SharedMemory.Tests). It reads one
     /// command per line on stdin and answers each with one line on stdout: "ok", "ok {result}", or
-    /// "error {exception type}: {message}". It holds at most one buffer at a time.
+    /// "error {exception type}: {message}". It holds at most one buffer at a time. Paths in commands hold no space.
     /// </summary>
     /// <remarks>
     /// <code>
@@ -22,6 +22,8 @@ namespace SharedMemoryTests.Peer
     ///                              then waits for the file {path};
     ///                              replies created={CreatedSharedMemory} owner={IsOwnerOfSharedMemory}
     /// info {name}                  SharedBuffer.TryGetInfo: replies False, or the info's properties as name=value
+    /// dir [{path}]                 the SharedMemoryOptions.UnixDirectory of the create, open, createoropen and info commands
+    ///                              after it, through their overloads with options; with no path, none, and today's overloads
     /// write {hex}                  at offset 0 (an array's first elements, whole ints), or one circular node; replies with the
     ///                              bytes written
     /// read {count} [{timeout ms}]  at offset 0 (an array's first elements, whole ints), or one circular node; replies with the
@@ -36,6 +38,8 @@ namespace SharedMemoryTests.Peer
     static class Program
     {
         static SharedBuffer buffer;
+        // The dir command's folder, or null for none
+        static string directory;
 
         static int Main()
         {
@@ -91,6 +95,9 @@ namespace SharedMemoryTests.Peer
                     return "created=" + buffer.CreatedSharedMemory + " owner=" + buffer.IsOwnerOfSharedMemory;
                 case "info":
                     return Info(args[1]);
+                case "dir":
+                    directory = args.Length > 1 ? args[1] : null;
+                    return null;
                 case "write":
                     return Write(PeerProtocol.FromHex(args.Length > 1 ? args[1] : "")).ToString(CultureInfo.InvariantCulture);
                 case "read":
@@ -118,6 +125,17 @@ namespace SharedMemoryTests.Peer
 
         static SharedBuffer Create(string kind, string name, string[] args)
         {
+            if (directory != null)
+            {
+                switch (kind)
+                {
+                    case "eventfree": return new EventFreeBuffer(name, Number(args[3]), InDirectory(new SharedMemoryOptions()));
+                    case "readwrite": return new BufferReadWrite(name, Number(args[3]), InDirectory(new SharedMemoryOptions()));
+                    case "circular": return new CircularBuffer(name, Number(args[3]), Number(args[4]), InDirectory(new CircularBufferOptions()));
+                    case "array": return new SharedArray<int>(name, Number(args[3]), InDirectory(new SharedMemoryOptions()));
+                    default: throw new ArgumentException("Unknown buffer kind: " + kind);
+                }
+            }
             switch (kind)
             {
                 case "eventfree": return new EventFreeBuffer(name, Number(args[3]));
@@ -145,6 +163,7 @@ namespace SharedMemoryTests.Peer
 
             var options = kind == "circular" ? new CircularBufferOptions() : new SharedMemoryOptions();
             options.OpenMode = SharedMemoryOpenMode.CreateOrOpen;
+            options.UnixDirectory = directory;
             switch (kind)
             {
                 case "readwrite": return new BufferReadWrite(name, Number(args[3]), options);
@@ -157,7 +176,10 @@ namespace SharedMemoryTests.Peer
         static string Info(string name)
         {
             SharedBufferInfo info;
-            if (!SharedBuffer.TryGetInfo(name, out info))
+            bool found = directory != null
+                ? SharedBuffer.TryGetInfo(name, InDirectory(new SharedMemoryOptions()), out info)
+                : SharedBuffer.TryGetInfo(name, out info);
+            if (!found)
                 return "False";
             return "Kind=" + info.Kind + " LayoutVersion=" + info.LayoutVersion + " IsSupported=" + info.IsSupported + " IsReady=" + info.IsReady +
                 " ShuttingDown=" + info.ShuttingDown + " BufferSize=" + info.BufferSize + " NodeCount=" + info.NodeCount + " NodeBufferSize=" + info.NodeBufferSize;
@@ -165,6 +187,17 @@ namespace SharedMemoryTests.Peer
 
         static SharedBuffer Open(string kind, string name)
         {
+            if (directory != null)
+            {
+                switch (kind)
+                {
+                    case "eventfree": return new EventFreeBuffer(name, InDirectory(new SharedMemoryOptions()));
+                    case "readwrite": return new BufferReadWrite(name, InDirectory(new SharedMemoryOptions()));
+                    case "circular": return new CircularBuffer(name, InDirectory(new CircularBufferOptions()));
+                    case "array": return new SharedArray<int>(name, InDirectory(new SharedMemoryOptions()));
+                    default: throw new ArgumentException("Unknown buffer kind: " + kind);
+                }
+            }
             switch (kind)
             {
                 case "eventfree": return new EventFreeBuffer(name);
@@ -173,6 +206,15 @@ namespace SharedMemoryTests.Peer
                 case "array": return new SharedArray<int>(name);
                 default: throw new ArgumentException("Unknown buffer kind: " + kind);
             }
+        }
+
+        /// <summary>
+        /// <paramref name="options"/> with the dir command's folder.
+        /// </summary>
+        static T InDirectory<T>(T options) where T : SharedMemoryOptions
+        {
+            options.UnixDirectory = directory;
+            return options;
         }
 
         static int Write(byte[] data)

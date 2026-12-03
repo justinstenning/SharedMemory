@@ -385,7 +385,210 @@ namespace SharedMemoryTests
                 }
             }
         }
+
+        /// <summary>
+        /// Linux: TryGetInfo with options finds a buffer of each kind in the options' folder, with what the overload without
+        /// options reads for the same buffer in /dev/shm, and another process given the folder reads the same. The overload
+        /// without options does not find the buffer in the folder.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Linux)]
+        [DataRow(ReadWrite)]
+        [DataRow(IntArray)]
+        [DataRow(Ring)]
+        [DataRow(EventFree)]
+        [SupportedOSPlatform("linux")]
+        public void InDirectory_EachKind_AsTheOverloadWithoutOptions(string kind)
+        {
+            string folder = "/dev/shm/unix-directory-test." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                string kindName = kind == EventFree ? UnixDirectoryTests.Plain : kind;
+                string name = UnixDirectoryTests.NewName(), twin = UnixDirectoryTests.NewName();
+                var options = new SharedMemoryOptions { UnixDirectory = folder };
+                using (UnixDirectoryTests.Make(kindName, name, true, UnixDirectoryTests.OptionsFor(kindName, folder)))
+                using (UnixDirectoryTests.Make(kindName, twin, true, null))
+                using (var peer = PeerProcess.Start())
+                {
+                    SharedBufferInfo inFolder, inDevShm;
+                    Assert.IsTrue(SharedBuffer.TryGetInfo(name, options, out inFolder), kind + ": in the folder");
+                    Assert.IsTrue(SharedBuffer.TryGetInfo(twin, out inDevShm), kind + ": its twin in /dev/shm");
+                    Assert.AreEqual(name, inFolder.Name, kind + ": Name");
+                    Assert.AreEqual(Text(inDevShm), Text(inFolder), kind + ": the info, against the twin's in /dev/shm");
+
+                    peer.Ok("dir " + folder);
+                    Assert.AreEqual(Text(inFolder), peer.Ok("info " + name), kind + ": the info another process given the folder reads");
+
+                    SharedBufferInfo without;
+                    Assert.IsFalse(SharedBuffer.TryGetInfo(name, out without), kind + ": the overload without options, which looks in /dev/shm");
+                    Assert.IsNull(without, kind + ": the info without options");
+                }
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// Linux: a buffer only in /dev/shm is not found in a folder, and is left alone.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Linux)]
+        [SupportedOSPlatform("linux")]
+        public void InDirectory_BufferOnlyInDevShm_False()
+        {
+            string folder = "/dev/shm/unix-directory-test." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                string name = UnixDirectoryTests.NewName();
+                using (var owner = new BufferReadWrite(name, Size))
+                {
+                    SharedBufferInfo info;
+                    Assert.IsFalse(SharedBuffer.TryGetInfo(name, new SharedMemoryOptions { UnixDirectory = folder }, out info));
+                    Assert.IsNull(info);
+                    Assert.AreEqual(3, Left(name).Length, "the buffer and its events in /dev/shm, left alone");
+                    Assert.AreEqual(0, Directory.GetFileSystemEntries(folder).Length, "entries in the folder");
+                }
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        /// <summary>
+        /// Linux: in a folder, a buffer whose holder was killed is removed, as an open removes it, and TryGetInfo returns false.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Linux)]
+        [SupportedOSPlatform("linux")]
+        public void InDirectory_AbandonedFile()
+        {
+            string folder = "/dev/shm/unix-directory-test." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                string name = UnixDirectoryTests.NewName();
+                using (var peer = PeerProcess.Start())
+                {
+                    peer.Ok("dir " + folder);
+                    peer.Ok("create eventfree " + name + " " + Size);
+                    peer.Kill();
+                }
+                Assert.AreEqual(1, Directory.GetFileSystemEntries(folder).Length, "the killed owner's file stays until the name is next used");
+                SharedBufferInfo info;
+                Assert.IsFalse(SharedBuffer.TryGetInfo(name, new SharedMemoryOptions { UnixDirectory = folder }, out info));
+                Assert.IsNull(info);
+                Assert.AreEqual(0, Directory.GetFileSystemEntries(folder).Length, "the abandoned file is removed");
+                Assert.AreEqual(0, Left(name).Length, "files in /dev/shm under the name");
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
 #endif
+
+        /// <summary>
+        /// TryGetInfo with null options throws ArgumentNullException naming them.
+        /// </summary>
+        [TestMethod]
+        public void InDirectory_NullOptions_Throws()
+        {
+            SharedBufferInfo info;
+            var e = Assert.ThrowsExactly<ArgumentNullException>(() => SharedBuffer.TryGetInfo(Guid.NewGuid().ToString(), null, out info));
+            Assert.AreEqual("options", e.ParamName);
+        }
+
+        /// <summary>
+        /// A null or empty name throws ArgumentException naming it, from the overload with options too.
+        /// </summary>
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("")]
+        public void InDirectory_BadName_Throws(string name)
+        {
+            SharedBufferInfo info;
+            var e = Assert.ThrowsExactly<ArgumentException>(() => SharedBuffer.TryGetInfo(name, new SharedMemoryOptions(), out info));
+            Assert.AreEqual("name", e.ParamName);
+        }
+
+        /// <summary>
+        /// A UnixDirectory that is not an absolute path throws ArgumentException naming the options, on every OS and build, before
+        /// anything is looked at.
+        /// </summary>
+        [TestMethod]
+        [DataRow("empty")]
+        [DataRow("shm")]
+        [DataRow("NUL")]
+        public void InDirectory_Malformed_Throws(string row)
+        {
+            SharedBufferInfo info;
+            var options = new SharedMemoryOptions { UnixDirectory = UnixDirectoryTests.Malformed(row) };
+            var e = Assert.ThrowsExactly<ArgumentException>(() => SharedBuffer.TryGetInfo(Guid.NewGuid().ToString(), options, out info));
+            Assert.AreEqual("options", e.ParamName);
+            StringAssert.Contains(e.Message, "UnixDirectory must be an absolute path");
+        }
+
+        /// <summary>
+        /// TryGetInfo never waits, so it reads only UnixDirectory from the options: with a create-or-open mode, a 10 s open timeout
+        /// and a cancelled token it gives what the overload without options gives, at once, for a buffer and for a name nothing
+        /// has.
+        /// </summary>
+        [TestMethod]
+        public void InDirectory_OtherOptionsIgnored()
+        {
+            var options = new SharedMemoryOptions { OpenMode = SharedMemoryOpenMode.CreateOrOpen, OpenTimeout = TimeSpan.FromSeconds(10) };
+#if !LIBRARY_NET35
+            using (var cancelled = new System.Threading.CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                options.OpenCancellationToken = cancelled.Token;
+#endif
+                string name = Guid.NewGuid().ToString();
+                using (var owner = CreateToday(Ring, name))
+                {
+                    SharedBufferInfo withOptions, without;
+                    Assert.IsTrue(SharedBuffer.TryGetInfo(name, options, out withOptions), "a buffer, with the options");
+                    Assert.IsTrue(SharedBuffer.TryGetInfo(name, out without), "a buffer, without options");
+                    Assert.AreEqual(Text(without), Text(withOptions), "the info");
+                }
+
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                SharedBufferInfo missing;
+                Assert.IsFalse(SharedBuffer.TryGetInfo(Guid.NewGuid().ToString(), options, out missing), "a name nothing has");
+                watch.Stop();
+                Assert.IsNull(missing);
+                Assert.IsTrue(watch.ElapsedMilliseconds < 1000, "a name nothing has took " + watch.ElapsedMilliseconds + " ms: the open timeout was not ignored");
+#if !LIBRARY_NET35
+            }
+#endif
+        }
+
+        /// <summary>
+        /// Windows: a valid UnixDirectory, a folder that does not exist there, is ignored: TryGetInfo gives what the overload without
+        /// options gives, for a buffer and for a name nothing has.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Windows)]
+        public void InDirectory_Windows_DirectoryIgnored()
+        {
+            var options = new SharedMemoryOptions { UnixDirectory = "/srv/unix-directory-test." + Guid.NewGuid().ToString("N") };
+            string name = Guid.NewGuid().ToString();
+            using (var owner = CreateToday(ReadWrite, name))
+            {
+                SharedBufferInfo withOptions, without;
+                Assert.IsTrue(SharedBuffer.TryGetInfo(name, options, out withOptions), "a buffer, with the directory");
+                Assert.IsTrue(SharedBuffer.TryGetInfo(name, out without), "a buffer, without options");
+                Assert.AreEqual(Text(without), Text(withOptions), "the info");
+            }
+            SharedBufferInfo missing;
+            Assert.IsFalse(SharedBuffer.TryGetInfo(Guid.NewGuid().ToString(), options, out missing), "a name nothing has");
+            Assert.IsNull(missing);
+        }
 
         /// <summary>
         /// A null or empty name throws ArgumentException, as the constructors do.

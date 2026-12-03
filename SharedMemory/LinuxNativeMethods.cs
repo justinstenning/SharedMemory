@@ -47,6 +47,7 @@ namespace SharedMemory
         internal const int EINTR = 4;
         internal const int EACCES = 13;
         internal const int EEXIST = 17;
+        internal const int ENOTDIR = 20;
         internal const int EWOULDBLOCK = 11;
         internal const int EAGAIN = 11;
         internal const int ETIMEDOUT = 110;
@@ -64,6 +65,11 @@ namespace SharedMemory
         /// STATX_TYPE | STATX_MODE | STATX_UID | STATX_INO | STATX_SIZE: the fields <see cref="Statx"/> reads.
         /// </summary>
         internal const uint StatxFields = 0x1 | 0x2 | 0x8 | 0x100 | 0x200;
+
+        /// <summary>
+        /// STATX_TYPE: the file's type, in <see cref="Statx.Mode"/>'s type bits.
+        /// </summary>
+        internal const uint StatxType = 0x1;
 
         /// <summary>
         /// The fields of <c>struct statx</c> the backend reads. Its layout is the same on every architecture.

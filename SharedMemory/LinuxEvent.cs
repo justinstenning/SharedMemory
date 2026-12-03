@@ -97,14 +97,16 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Creates the event, or opens it if somebody holds it, as a named <see cref="EventWaitHandle"/> does.
+        /// Creates the event, or opens it if somebody holds it, as a named <see cref="EventWaitHandle"/> does: its file in <paramref name="folder"/>,
+        /// or /dev/shm for null.
         /// </summary>
-        /// <exception cref="IOException">The event's file has another format version, or /dev/shm has no room for a new one.</exception>
+        /// <exception cref="IOException">The event's file has another format version, or the folder has no room for a new one.</exception>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
         /// <exception cref="WaitHandleCannotBeOpenedException">The file somebody holds under the name is not an event.</exception>
         /// <exception cref="UnauthorizedAccessException">The file under the name belongs to another user or is not private to this one.</exception>
         /// <exception cref="PlatformNotSupportedException">The process runs on neither x64 nor arm64.</exception>
         [SupportedOSPlatform("linux")]
-        internal static LinuxEvent CreateOrOpen(string name, bool initialState, EventResetMode mode)
+        internal static LinuxEvent CreateOrOpen(string name, bool initialState, EventResetMode mode, string folder = null)
         {
             long futex = FutexSyscall;
             var contents = new byte[Size];
@@ -113,7 +115,7 @@ namespace SharedMemory
             BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(ModeOffset), mode == EventResetMode.ManualReset ? ManualReset : AutoReset);
             BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(StateOffset), initialState ? 1 : 0);
 
-            LinuxSharedFile file = LinuxSharedFile.CreateOrOpen(name, contents);
+            LinuxSharedFile file = LinuxSharedFile.CreateOrOpen(name, contents, folder);
             SafeFileHandle mapped = null;
             MemoryMappedFile map = null;
             MemoryMappedViewAccessor view = null;

@@ -253,7 +253,7 @@ namespace SharedMemory
         /// <param name="ownsSharedMemory">true to create the shared memory, which with <see cref="SharedMemoryOpenMode.CreateOrOpen"/>
         /// may open the buffer already there instead; false to open an existing one, which ignores <see cref="SharedMemoryOptions.OpenMode"/>.</param>
         /// <param name="options">How <see cref="Open"/> creates or opens the buffer: the open mode, how long it waits, and on .NET Framework 4
-        /// and later the token that cancels the wait. Read once, here.</param>
+        /// and later the token that cancels the wait; and on Linux and macOS the folder of its files. Read once, here.</param>
         /// <remarks>
         /// <para>The constructor checks its arguments and the options, and creates and opens nothing; the subclass calls <see cref="Open"/>.</para>
         /// <para>The shared memory layout on 32-bit and 64-bit is:<br />
@@ -264,6 +264,8 @@ namespace SharedMemory
         /// </para>
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="SharedMemoryOptions.UnixDirectory"/> is not an absolute path: it is empty, does not
+        /// start with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="ownsSharedMemory"/> is true and <paramref name="bufferSize"/> is
         /// not larger than zero. -or- <see cref="SharedMemoryOptions.OpenMode"/> is not a <see cref="SharedMemoryOpenMode"/> value, or
         /// <see cref="SharedMemoryOptions.OpenTimeout"/> is below zero other than <c>Timeout.InfiniteTimeSpan</c>, or above
@@ -330,6 +332,8 @@ namespace SharedMemory
         /// with <see cref="SharedMemoryOpenMode.CreateNew"/>.</exception>
         /// <exception cref="System.IO.FileNotFoundException">If trying to open a new shared memory buffer that does not exist as a consumer of existing buffer.
         /// With <see cref="SharedMemoryOptions.OpenTimeout"/>, the name did not appear within it.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that the options' <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder, even with an open timeout.</exception>
         /// <exception cref="System.ArgumentOutOfRangeException">If trying to create a new shared memory buffer with a size larger than the logical addressable space.</exception>
         /// <exception cref="System.InvalidOperationException">A read or write on the earlier mapping of this instance is still running, for example on another thread or in the callback that calls Open.
         /// -or- Opening: the buffer is not ready, because its owner had not finished creating it after 1 s, or within
@@ -378,7 +382,7 @@ namespace SharedMemory
                 else if (IsOwnerOfSharedMemory)
                 {
                     // Create a new shared memory mapping
-                    _mapping = NamedMapping.CreateNew(Name, SharedMemorySize);
+                    _mapping = NamedMapping.CreateNew(Name, SharedMemorySize, options.Folder);
                     CreatedSharedMemory = true;
                 }
                 else
@@ -479,6 +483,16 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The folder of the instance's files on Linux, and of its lock folders on macOS, from <see cref="SharedMemoryOptions.UnixDirectory"/>, ending
+        /// in <c>/</c>, or null for /dev/shm and /var/tmp: for a subclass in this library, whose events go in the same folder as its buffer. Set once the
+        /// base constructor has run.
+        /// </summary>
+        internal string UnixFolder
+        {
+            get { return (_openOptions ?? OpenOptions.Defaults).Folder; }
+        }
+
+        /// <summary>
         /// The waits of the <see cref="Open"/> that is running, for a subclass in this library that waits for its owner in
         /// <see cref="DoOpen"/>; outside Open, those of an open without a timeout.
         /// </summary>
@@ -500,7 +514,7 @@ namespace SharedMemory
             for (int pause = 1; ; pause = Math.Min(pause * 2, 16))
             {
                 wait.ThrowIfCancelled();
-                NamedMapping created = NamedMapping.TryCreateNew(Name, SharedMemorySize);
+                NamedMapping created = NamedMapping.TryCreateNew(Name, SharedMemorySize, UnixFolder);
                 if (created != null)
                 {
                     CreatedSharedMemory = true;
@@ -512,7 +526,7 @@ namespace SharedMemory
                     inUse(Name);
                 try
                 {
-                    return NamedMapping.OpenExisting(Name);
+                    return NamedMapping.OpenExisting(Name, UnixFolder);
                 }
                 catch (System.IO.FileNotFoundException notFound)
                 {
@@ -537,7 +551,7 @@ namespace SharedMemory
                 wait.ThrowIfCancelled();
                 try
                 {
-                    return NamedMapping.OpenExisting(Name);
+                    return NamedMapping.OpenExisting(Name, UnixFolder);
                 }
                 catch (System.IO.FileNotFoundException notFound)
                 {
@@ -965,12 +979,21 @@ namespace SharedMemory
             if (name == String.Empty || name == null)
                 throw new ArgumentException("Cannot be String.Empty or null", "name");
 
+            return TryGetInfoIn(name, null, out info);
+        }
+
+        /// <summary>
+        /// Both overloads of TryGetInfo once their arguments are checked: the buffer named <paramref name="name"/> in
+        /// <paramref name="folder"/>, null for the backend's own.
+        /// </summary>
+        private static bool TryGetInfoIn(string name, string folder, out SharedBufferInfo info)
+        {
             info = null;
             NamedMapping mapping;
             try
             {
                 // As an opener opens it: on Linux and macOS an abandoned buffer is removed here
-                mapping = NamedMapping.OpenExisting(name);
+                mapping = NamedMapping.OpenExisting(name, folder);
             }
             catch (System.IO.FileNotFoundException)
             {
@@ -1006,7 +1029,41 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// <see cref="TryGetInfo"/>'s read through a view of the first <paramref name="length"/> bytes. The view is ReadWrite: the header
+        /// Reads the header of the buffer named <paramref name="name"/> in the folder that <paramref name="options"/> names, without
+        /// opening it for use, as <see cref="TryGetInfo(string, out SharedBufferInfo)"/> does.
+        /// </summary>
+        /// <param name="name">The name of the buffer.</param>
+        /// <param name="options">The options a constructor would be given for the buffer. Only
+        /// <see cref="SharedMemoryOptions.UnixDirectory"/> is read: this never waits, so <see cref="SharedMemoryOptions.OpenMode"/>,
+        /// <see cref="SharedMemoryOptions.OpenTimeout"/> and the cancellation token are ignored, a cancelled token included.</param>
+        /// <param name="info">What the header said, or null if nothing has the name.</param>
+        /// <returns>true if a buffer has the name in that folder, ready or not; false if nothing has it there.</returns>
+        /// <remarks>
+        /// <para>On Linux the buffer is looked for in <see cref="SharedMemoryOptions.UnixDirectory"/>, or in /dev/shm when it is null, and on
+        /// macOS through its lock file in the lock folders there, or under /var/tmp; a buffer whose last holder died without closing it is
+        /// removed, as any open removes it, and this returns false. Windows
+        /// checks the value and otherwise ignores it, giving what the overload without options gives.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is null or empty. -or- <see cref="SharedMemoryOptions.UnixDirectory"/>
+        /// is not an absolute path: it is empty, does not start with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The buffer cannot be opened by this user.</exception>
+        /// <exception cref="PlatformNotSupportedException">This build has no named shared memory on this platform.</exception>
+        /// <exception cref="System.IO.IOException">The buffer's name could not be opened for another reason.</exception>
+        public static bool TryGetInfo(string name, SharedMemoryOptions options, out SharedBufferInfo info)
+        {
+            if (name == String.Empty || name == null)
+                throw new ArgumentException("Cannot be String.Empty or null", "name");
+            if (options == null)
+                throw new ArgumentNullException("options");
+
+            // UnixDirectory alone, read once: TryGetInfo never waits, so the open mode, the timeout and the token play no part
+            return TryGetInfoIn(name, UnixFiles.Folder(options.UnixDirectory), out info);
+        }
+
+        /// <summary>
+        /// <see cref="TryGetInfo(string, out SharedBufferInfo)"/>'s read through a view of the first <paramref name="length"/> bytes. The view is ReadWrite: the header
         /// is read with interlocked instructions, which write, and fault on a read-only page.
         /// </summary>
         private static SharedBufferInfo ReadInfo(string name, MemoryMappedFile file, long length)

@@ -58,7 +58,7 @@ namespace SharedMemory
     /// options object afterwards changes nothing about the instances already made with it, so one object can serve several
     /// constructors.</para>
     /// <para>The defaults give what the constructors without options do: <see cref="OpenMode"/> is
-    /// <see cref="SharedMemoryOpenMode.CreateNew"/> and <see cref="OpenTimeout"/> is null.</para>
+    /// <see cref="SharedMemoryOpenMode.CreateNew"/>, and <see cref="OpenTimeout"/> and <see cref="UnixDirectory"/> are null.</para>
     /// </remarks>
     public class SharedMemoryOptions
     {
@@ -107,6 +107,27 @@ namespace SharedMemory
         /// </summary>
         public CancellationToken OpenCancellationToken { get; set; }
 #endif
+
+        /// <summary>
+        /// The folder that holds the buffer's files on Linux, in place of /dev/shm: the buffer's own file, the temporary file a
+        /// create writes first, and its events' files, under the names they have in /dev/shm. On macOS it holds the lock folders,
+        /// in place of /var/tmp: the lock files that name the buffer's and its events' memory go in its .SharedMemory-uid{uid}
+        /// or .SharedMemory-global folder. The default, null, keeps /dev/shm and /var/tmp. On Linux and macOS, two processes share a
+        /// buffer only when both give the same folder, or both give none.
+        /// </summary>
+        /// <remarks>
+        /// <para>The value must be an absolute path: it starts with <c>/</c> and holds no NUL character. Anything else, the empty
+        /// string included, makes the constructor throw <see cref="ArgumentException"/>, on every OS and build. A trailing
+        /// <c>/</c> is optional, and the path is used as given, symbolic links included.</para>
+        /// <para>The library never creates the folder. On Linux and macOS a folder that does not exist, or a path that is not a
+        /// folder, makes the constructor throw <see cref="System.IO.DirectoryNotFoundException"/> at once, whatever
+        /// <see cref="OpenTimeout"/> says. The folder is looked at each time a buffer or an event is created or opened, so one
+        /// mounted after a failed attempt is used by the next constructor. On macOS the lock folders inside it are made, and
+        /// checked, as under /var/tmp. On Linux the files are the buffers' memory, so a memory-backed file system (tmpfs) keeps them
+        /// off disk. The file system must support hard links, <c>flock</c> and shared mappings.</para>
+        /// <para>Windows checks the value and otherwise ignores it.</para>
+        /// </remarks>
+        public string UnixDirectory { get; set; }
     }
 
     /// <summary>
@@ -119,6 +140,15 @@ namespace SharedMemory
         /// The options of the constructors without options. Never changed.
         /// </summary>
         internal static new readonly CircularBufferOptions Defaults = new CircularBufferOptions();
+
+        /// <summary>
+        /// The options of <paramref name="folder"/> alone, a folder <see cref="UnixFiles.Folder"/> has checked, for an <c>RpcBuffer</c>'s
+        /// rings, which take nothing else from its options: <see cref="Defaults"/> for null.
+        /// </summary>
+        internal static CircularBufferOptions InFolder(string folder)
+        {
+            return folder == null ? Defaults : new CircularBufferOptions { UnixDirectory = folder };
+        }
     }
 
     /// <summary>
@@ -145,18 +175,26 @@ namespace SharedMemory
         internal readonly CancellationToken Token;
 #endif
 
+        /// <summary>
+        /// The folder <see cref="SharedMemoryOptions.UnixDirectory"/> names, ending in <c>/</c> (<see cref="UnixFiles.Folder"/>), or
+        /// null for the backends' own.
+        /// </summary>
+        internal readonly string Folder;
+
 #if NET40Plus
-        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token)
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder)
         {
             Mode = mode;
             TimeoutMilliseconds = timeout;
             Token = token;
+            Folder = folder;
         }
 #else
-        private OpenOptions(SharedMemoryOpenMode mode, int? timeout)
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, string folder)
         {
             Mode = mode;
             TimeoutMilliseconds = timeout;
+            Folder = folder;
         }
 #endif
 
@@ -165,6 +203,7 @@ namespace SharedMemory
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The open mode is not defined, or the open timeout is out of range.</exception>
+        /// <exception cref="ArgumentException">The Unix directory is not an absolute path.</exception>
         /// <exception cref="OperationCanceledException">The token is already cancelled.</exception>
         internal static OpenOptions Read(SharedMemoryOptions options)
         {
@@ -190,12 +229,15 @@ namespace SharedMemory
                     timeout = (int)(ticks / TimeSpan.TicksPerMillisecond);
             }
 
+            // Only checked here: the folder itself is looked at by the backend that uses it, each time it makes or opens a file
+            string folder = UnixFiles.Folder(options.UnixDirectory);
+
 #if NET40Plus
             CancellationToken token = options.OpenCancellationToken;
             token.ThrowIfCancellationRequested();
-            return new OpenOptions(mode, timeout, token);
+            return new OpenOptions(mode, timeout, token, folder);
 #else
-            return new OpenOptions(mode, timeout);
+            return new OpenOptions(mode, timeout, folder);
 #endif
         }
 
@@ -203,9 +245,9 @@ namespace SharedMemory
         /// The options of the constructors without options.
         /// </summary>
 #if NET40Plus
-        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None);
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null);
 #else
-        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null);
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, null);
 #endif
     }
 

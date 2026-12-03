@@ -38,9 +38,12 @@ namespace SharedMemory
     {
         const string Library = "/usr/lib/libSystem.B.dylib";
 
+        internal const int O_RDONLY = 0x0;
         internal const int O_RDWR = 0x2;
+        internal const int O_NOFOLLOW = 0x100;
         internal const int O_CREAT = 0x200;
         internal const int O_EXCL = 0x800;
+        internal const int O_DIRECTORY = 0x100000;
         internal const int O_CLOEXEC = 0x1000000;
 
         internal const int LOCK_SH = 1;
@@ -57,8 +60,10 @@ namespace SharedMemory
         internal const int EINTR = 4;
         internal const int EACCES = 13;
         internal const int EEXIST = 17;
+        internal const int ENOTDIR = 20;
         internal const int EWOULDBLOCK = 35;
         internal const int ETIMEDOUT = 60;
+        internal const int ELOOP = 62;
 
         /// <summary>
         /// The fields of Darwin's <c>struct stat</c> the backend reads, in the 64-bit inode layout (144 bytes) that arm64's <c>stat</c> functions and
@@ -135,8 +140,8 @@ namespace SharedMemory
         [LibraryImport(Library, EntryPoint = "mkdir", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
         internal static partial int Mkdir(string path, ushort mode);
 
-        [LibraryImport(Library, EntryPoint = "chmod", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-        internal static partial int Chmod(string path, ushort mode);
+        [LibraryImport(Library, EntryPoint = "fchmod", SetLastError = true)]
+        internal static partial int Fchmod(int fd, ushort mode);
 
         [LibraryImport(Library, EntryPoint = "geteuid")]
         internal static partial uint GetEffectiveUserId();

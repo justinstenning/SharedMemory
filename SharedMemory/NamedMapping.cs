@@ -39,7 +39,7 @@ namespace SharedMemory
     /// <para>On Linux x64 and arm64 the net10.0 build maps a file in /dev/shm, which this type holds open and removes when the last process
     /// lets go of it (<c>LinuxSharedFile</c>). <see cref="File"/> comes from <c>MemoryMappedFile.CreateFromFile</c>
     /// on a second descriptor of that file, so <see cref="SharedBuffer"/> maps its views as on Windows.</para>
-    /// <para>On macOS the net10.0 build maps an <c>shm_open</c> object, which a lock file under /var/tmp names (<c>MacSharedObject</c>).
+    /// <para>On macOS the net10.0 build maps an <c>shm_open</c> object, which a lock file under /var/tmp, or under the options' folder, names (<c>MacSharedObject</c>).
     /// No <see cref="MemoryMappedFile"/> can be made from it, so <see cref="File"/> is null, and <see cref="SharedBuffer"/> works from
     /// <c>Memory</c> and <c>Pointer</c> instead (<c>MapsWithoutFile</c>).</para>
     /// <para>Elsewhere the net10.0 build throws <see cref="PlatformNotSupportedException"/>, naming the platform. The other builds leave it to
@@ -60,14 +60,18 @@ namespace SharedMemory
         /// <summary>
         /// Creates shared memory of <paramref name="size"/> bytes under <paramref name="name"/>.
         /// </summary>
+        /// <param name="name">The name.</param>
+        /// <param name="size">The size in bytes.</param>
+        /// <param name="folder">The folder that holds the memory's file on Linux, and its lock folders on macOS, ending in <c>/</c>, or null for
+        /// /dev/shm and /var/tmp (<see cref="OpenOptions.Folder"/>). Windows ignores it.</param>
         /// <exception cref="System.IO.IOException">The name is already in use.</exception>
-        internal static NamedMapping CreateNew(string name, long size)
+        internal static NamedMapping CreateNew(string name, long size, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
-                return Map(LinuxSharedFile.Create(name, size), size);
+                return Map(LinuxSharedFile.Create(name, size, folder), size);
             if (MacSharedObject.IsSupported)
-                return Map(MacSharedObject.Create(name, size));
+                return Map(MacSharedObject.Create(name, size, folder));
             if (!OperatingSystem.IsWindows())
                 throw PlatformSupport.NotSupported("named shared memory");
 #endif
@@ -80,18 +84,19 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The name.</param>
         /// <param name="size">The size in bytes.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
         /// <exception cref="System.IO.IOException">The create failed other than for a name in use.</exception>
-        internal static NamedMapping TryCreateNew(string name, long size)
+        internal static NamedMapping TryCreateNew(string name, long size, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
             {
-                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(name, size);
+                LinuxSharedFile linuxFile = LinuxSharedFile.TryCreate(name, size, folder);
                 return linuxFile == null ? null : Map(linuxFile, size);
             }
             if (MacSharedObject.IsSupported)
             {
-                MacSharedObject macObject = MacSharedObject.TryCreate(name, size);
+                MacSharedObject macObject = MacSharedObject.TryCreate(name, size, folder);
                 return macObject == null ? null : Map(macObject);
             }
             if (!OperatingSystem.IsWindows())
@@ -136,18 +141,41 @@ namespace SharedMemory
         /// <summary>
         /// Opens the shared memory another instance created under <paramref name="name"/>.
         /// </summary>
+        /// <param name="name">The name.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
         /// <exception cref="System.IO.FileNotFoundException">Nothing exists under the name.</exception>
-        internal static NamedMapping OpenExisting(string name)
+        internal static NamedMapping OpenExisting(string name, string folder = null)
         {
 #if NET10_0_OR_GREATER
             if (LinuxSharedFile.IsSupported)
-                return Map(LinuxSharedFile.Open(name), 0);
+                return Map(LinuxSharedFile.Open(name, folder), 0);
             if (MacSharedObject.IsSupported)
-                return Map(MacSharedObject.Open(name));
+                return Map(MacSharedObject.Open(name, folder));
             if (!OperatingSystem.IsWindows())
                 throw PlatformSupport.NotSupported("named shared memory");
 #endif
             return new NamedMapping(MemoryMappedFile.OpenExisting(name));
+        }
+
+        /// <summary>
+        /// Looks at <paramref name="folder"/> as a create or an open of <paramref name="name"/> in it would, so that a class that makes its events before
+        /// its memory names itself when the folder is missing, rather than its first event. Does nothing for null, on Windows, which ignores the folder,
+        /// or where there is no Unix backend, whose events then throw <see cref="PlatformNotSupportedException"/> as today.
+        /// </summary>
+        /// <param name="name">The buffer's name, for the message.</param>
+        /// <param name="folder">As <see cref="CreateNew"/>'s.</param>
+        /// <exception cref="DirectoryNotFoundException"><paramref name="folder"/> does not exist or is not a folder.</exception>
+        /// <exception cref="UnauthorizedAccessException">The folder cannot be reached by this user.</exception>
+        internal static void CheckFolder(string name, string folder)
+        {
+#if NET10_0_OR_GREATER
+            if (folder == null)
+                return;
+            if (LinuxSharedFile.IsSupported)
+                LinuxSharedFile.FolderFor(folder, name);
+            else if (MacSharedObject.IsSupported)
+                MacSharedObject.CheckRoot(folder, name);
+#endif
         }
 
         /// <summary>

@@ -91,5 +91,6 @@ Usage: https://github.com/justinstenning/SharedMemory</Description>
 
   <ItemGroup Condition=" '$(TargetFramework)' == 'net4' or '$(TargetFramework)' == 'net35'">
     <Compile Remove="RpcBuffer.cs" />
+    <Compile Remove="RpcBufferOptions.cs" />
   </ItemGroup>
 </Project>

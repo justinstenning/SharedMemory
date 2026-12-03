@@ -33,7 +33,8 @@ namespace SharedMemory
 {
     /// <summary>
     /// The rules for SharedMemory's files on Unix: which file a name maps to, and which files found under a name may be used. On Linux the file is the
-    /// memory itself, in /dev/shm; on macOS it is a lock file under /var/tmp, which names the <c>shm_open</c> object that holds the memory.
+    /// memory itself, in /dev/shm or the folder the options name; on macOS it is a lock file under /var/tmp or that folder, which names the <c>shm_open</c>
+    /// object that holds the memory.
     /// </summary>
     /// <remarks>
     /// Every build compiles this, so that its tests run on every OS. Only the net10.0 build uses it, on Unix.
@@ -67,14 +68,37 @@ namespace SharedMemory
         internal const int HashCharacters = 26;
 
         /// <summary>
-        /// The folder that holds the macOS lock folders. Not /tmp, whose nightly cleaner deletes files whose three times are all over 3 days old,
-        /// held or not, and nothing a holder does moves a lock file's times.
+        /// The folder that holds the macOS lock folders when the options name none. Not /tmp, whose nightly cleaner deletes files whose three times
+        /// are all over 3 days old, held or not, and nothing a holder does moves a lock file's times.
         /// </summary>
         internal const string LockRoot = "/var/tmp/";
+
+        /// <summary>
+        /// For the tests alone: the macOS backend calls it with a lock folder's path, without its trailing slash, after <c>mkdir</c> has made the folder
+        /// or <c>lstat</c> has found a global one of this user's at another mode, and before it sets the folder's mode. Null outside the tests. Here
+        /// rather than in the backend, so that the tests compile against every build.
+        /// </summary>
+        internal static Action<string> SettingLockFolderMode;
 
         const string GlobalScope = "Global\\";
         const string LocalScope = "Local\\";
         const string Base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+        /// <summary>
+        /// The folder a <see cref="SharedMemoryOptions.UnixDirectory"/> value names, checked: null for null, otherwise the value with
+        /// one <c>/</c> added when it does not end with one.
+        /// </summary>
+        /// <exception cref="ArgumentException">The value is empty, does not start with <c>/</c>, or holds a NUL character. The parameter
+        /// named is <c>options</c>, the argument that carried the value.</exception>
+        internal static string Folder(string directory)
+        {
+            if (directory == null)
+                return null;
+            if (directory.Length == 0 || directory[0] != '/' || directory.IndexOf('\0') >= 0)
+                throw new ArgumentException("UnixDirectory must be an absolute path, one that starts with / and holds no NUL character, not \""
+                    + directory.Replace("\0", "\\0") + "\".", "options");
+            return directory[directory.Length - 1] == '/' ? directory : directory + "/";
+        }
 
         /// <summary>
         /// Whether <paramref name="name"/> is machine-wide: it starts with <c>Global\</c>, case-sensitively, as .NET's named mutexes read it.
@@ -121,11 +145,14 @@ namespace SharedMemory
 
         /// <summary>
         /// The folder of the macOS lock file for <paramref name="name"/> in a process whose effective user ID is <paramref name="uid"/>, with its
-        /// trailing slash: <c>/var/tmp/.SharedMemory-global/</c> for <c>Global\X</c>, and <c>/var/tmp/.SharedMemory-uid{uid}/</c> for <c>Local\X</c> or <c>X</c>.
+        /// trailing slash: <c>{root}.SharedMemory-global/</c> for <c>Global\X</c>, and <c>{root}.SharedMemory-uid{uid}/</c> for <c>Local\X</c> or <c>X</c>.
         /// </summary>
-        internal static string LockFolder(string name, uint uid)
+        /// <param name="name">The buffer's or event's name.</param>
+        /// <param name="uid">The effective user ID of the process.</param>
+        /// <param name="root">The folder that holds the lock folders, ending in <c>/</c> (<see cref="Folder"/>), or null for <see cref="LockRoot"/>.</param>
+        internal static string LockFolder(string name, uint uid, string root = null)
         {
-            return LockRoot + (IsGlobal(name) ? ".SharedMemory-global/" : ".SharedMemory-uid" + uid.ToString(CultureInfo.InvariantCulture) + "/");
+            return (root ?? LockRoot) + (IsGlobal(name) ? ".SharedMemory-global/" : ".SharedMemory-uid" + uid.ToString(CultureInfo.InvariantCulture) + "/");
         }
 
         /// <summary>
