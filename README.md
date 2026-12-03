@@ -265,6 +265,8 @@ macOS versions before 14.4 don't have the system calls the library waits with (`
 
 On any other platform, such as 32-bit Linux, FreeBSD, iOS or Android, the exception tells you the OS, its version and the process architecture.
 
+SharedMemory 3.0 will need .NET Framework 4.7.2 or later. Apps on an older .NET Framework can stay on 2.x, which remains on NuGet.
+
 ### Names on Linux and macOS
 
 On Linux and macOS, a name with no prefix, or with `Local\`, belongs to your user account. Each user has their own set of these names, so if two users each create a buffer called `TEST`, they get two separate buffers. Any of your own processes can open your names, whichever terminal, SSH login or session it was started from. On Windows these names belong to a session instead, but the terminals you open on your desktop all share one, so on every platform two programs started from two terminals find each other.

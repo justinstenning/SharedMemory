@@ -834,6 +834,7 @@ namespace SharedMemoryTests
         /// with the Mac's load.
         /// </summary>
         [TestMethod]
+        [TestCategory("CpuTime")]
         [OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
         public void Open_Waiting5s_UsesLittleCpu()
         {

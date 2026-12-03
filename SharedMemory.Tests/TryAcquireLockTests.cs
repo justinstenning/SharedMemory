@@ -668,6 +668,7 @@ namespace SharedMemoryTests
         /// 35 to 65 ms in those 5 s while the call sleeps (NamedEventTests.CircularBuffer_ReaderBlockedFor5s_UsesUnder50msOfCpu).
         /// </summary>
         [TestMethod]
+        [TestCategory("CpuTime")]
         [OSCondition(ConditionMode.Exclude, OperatingSystems.OSX)]
         public void TryAcquire_BlockedFor5sWithAToken_UsesLittleCpu()
         {
