@@ -198,6 +198,151 @@ namespace SharedMemory
             _readEvent.Set();
         }
 
+#if NET40Plus
+        /// <summary>
+        /// Waits at the read gate for at most <paramref name="timeout"/>, as <see cref="AcquireReadLock"/> does, and once reads are let
+        /// through, holds writes back until <see cref="ReleaseReadLock"/>. A token can cancel the wait.
+        /// </summary>
+        /// <param name="timeout">How long to wait at the gate: <see cref="TimeSpan.Zero"/> to look once, <c>Timeout.InfiniteTimeSpan</c>
+        /// (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds, truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait. With a token that can be cancelled, the call waits in slices of at most
+        /// 10 ms, and sees a cancel within one slice (on Windows a timer tick, about 15.6 ms).</param>
+        /// <returns>true once the gate let the call through and it has closed the write gate; false if the gate stayed closed until the
+        /// timeout.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero other than <c>Timeout.InfiniteTimeSpan</c>,
+        /// or above <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, even with the
+        /// gate open, or while it waited. The write gate is left as it was.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed. With a token that can be cancelled, also when another thread
+        /// closes it while the call waits. Without one, also when another thread disposes it while the call waits and a release then
+        /// lets the call through, as with <see cref="AcquireReadLock"/> and <see cref="AcquireWriteLock"/>.</exception>
+        /// <remarks>
+        /// <para>Every instance of the buffer, in every process, shares the two gates, and the locks are gates, not exclusive locks: see
+        /// <see cref="BufferWithLocks"/>.</para>
+        /// <para>Unlike <see cref="AcquireReadLock"/>, which works until Dispose, this refuses an instance after <see cref="SharedBuffer.Close"/>.
+        /// Without a token that can be cancelled, the call waits once, as <see cref="AcquireReadLock"/> does, and a Close or Dispose on
+        /// another thread does not end that wait: a release or the timeout does.</para>
+        /// </remarks>
+        public bool TryAcquireReadLock(TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return TryAcquire(_readEvent, _writeEvent, timeout, cancellationToken);
+        }
+
+        /// <summary>
+        /// Waits at the write gate for at most <paramref name="timeout"/>, as <see cref="AcquireWriteLock"/> does, and once writes are let
+        /// through, holds reads back until <see cref="ReleaseWriteLock"/>. A token can cancel the wait.
+        /// </summary>
+        /// <param name="timeout">How long to wait at the gate: <see cref="TimeSpan.Zero"/> to look once, <c>Timeout.InfiniteTimeSpan</c>
+        /// (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds, truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait. With a token that can be cancelled, the call waits in slices of at most
+        /// 10 ms, and sees a cancel within one slice (on Windows a timer tick, about 15.6 ms).</param>
+        /// <returns>true once the gate let the call through and it has closed the read gate; false if the gate stayed closed until the
+        /// timeout.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero other than <c>Timeout.InfiniteTimeSpan</c>,
+        /// or above <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, even with the
+        /// gate open, or while it waited. The read gate is left as it was.</exception>
+        /// <exception cref="ObjectDisposedException">This instance is closed. With a token that can be cancelled, also when another thread
+        /// closes it while the call waits. Without one, also when another thread disposes it while the call waits and a release then
+        /// lets the call through, as with <see cref="AcquireReadLock"/> and <see cref="AcquireWriteLock"/>.</exception>
+        /// <remarks>
+        /// <para>Every instance of the buffer, in every process, shares the two gates, and the locks are gates, not exclusive locks: a
+        /// second writer still gets through (see <see cref="BufferWithLocks"/>).</para>
+        /// <para>Unlike <see cref="AcquireWriteLock"/>, which works until Dispose, this refuses an instance after <see cref="SharedBuffer.Close"/>.
+        /// Without a token that can be cancelled, the call waits once, as <see cref="AcquireWriteLock"/> does, and a Close or Dispose on
+        /// another thread does not end that wait: a release or the timeout does.</para>
+        /// </remarks>
+        public bool TryAcquireWriteLock(TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return TryAcquire(_writeEvent, _readEvent, timeout, cancellationToken);
+        }
+
+        /// <summary>
+        /// The two TryAcquire calls: waits at <paramref name="gate"/>, then closes <paramref name="other"/>. The timeout and the token
+        /// are checked first, as the ring's Try calls check them, then whether this instance is open.
+        /// </summary>
+        private bool TryAcquire(NamedEvent gate, NamedEvent other, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsOpen)
+                throw new ObjectDisposedException(Name);
+
+            // Without a token that can be cancelled, one wait, as AcquireReadLock and AcquireWriteLock wait
+            if (!cancellationToken.CanBeCanceled)
+            {
+                if (!gate.WaitOne(milliseconds))
+                    return false;
+                other.Reset();
+                return true;
+            }
+
+            if (!WaitInSlices(gate, milliseconds, cancellationToken))
+                return false;
+            try
+            {
+                other.Reset();
+            }
+            catch (ObjectDisposedException)
+            {
+                throw new ObjectDisposedException(Name);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Waits at <paramref name="gate"/> for at most <see cref="WaitSlice"/> ms at a time until the deadline, with a last look at
+        /// it, so that a cancel or a Close on another thread is seen within one slice: a cancel cannot wake the gate's sleepers, which
+        /// on Linux and macOS are every process's waiters on one shared word.
+        /// </summary>
+        /// <returns>true once the gate let the call through; false at the deadline.</returns>
+        /// <exception cref="OperationCanceledException">The token was cancelled by the end of a slice.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed by the end of a slice, or disposed during one.</exception>
+        private bool WaitInSlices(NamedEvent gate, int timeout, CancellationToken cancellationToken)
+        {
+            long deadline = timeout > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() + timeout * System.Diagnostics.Stopwatch.Frequency / 1000 : 0;
+            for (; ; )
+            {
+                int wait;
+                if (timeout == Timeout.Infinite)
+                    wait = WaitSlice;
+                else if (timeout == 0)
+                    wait = 0;
+                else
+                {
+                    long left = deadline - System.Diagnostics.Stopwatch.GetTimestamp();
+                    // Rounded up, so that the last slice ends at the deadline, not before it; after it, the last look
+                    long leftMs = left <= 0 ? 0 : (left * 1000 + System.Diagnostics.Stopwatch.Frequency - 1) / System.Diagnostics.Stopwatch.Frequency;
+                    wait = leftMs < WaitSlice ? (int)leftMs : WaitSlice;
+                }
+
+                bool through;
+                try
+                {
+                    through = gate.WaitOne(wait);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Dispose on another thread disposed the event
+                    throw new ObjectDisposedException(Name);
+                }
+                // After every slice, the gate open or not: the wait changed neither gate, so a cancel or a Close that came before
+                // the gate opened still ends the call
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsOpen)
+                    throw new ObjectDisposedException(Name);
+                if (through)
+                    return true;
+                if (wait == 0)
+                    return false;
+            }
+        }
+
+        // The longest wait a TryAcquire call with a token asks for before it looks at the token again, the ring's slice. Where the
+        // system timer is coarser, as on Windows (about 15.6 ms by default), the wait lasts a tick.
+        private const int WaitSlice = 10;
+#endif
+
         #endregion
 
         #region Writing
@@ -221,7 +366,8 @@ namespace SharedMemory
         /// <summary>
         /// Prevents write operations from deadlocking by throwing a TimeoutException if writes are not let through within <see cref="ReadWriteTimeout"/> milliseconds
         /// </summary>
-        private void WriteWait()
+        /// <remarks>Internal for the segment and span writes, which <see cref="SharedBuffer"/>'s protected writes do not carry.</remarks>
+        internal void WriteWait()
         {
             // A closed buffer's write throws ObjectDisposedException rather than wait, as its events may be disposed
             if (!IsOpen)
@@ -284,7 +430,8 @@ namespace SharedMemory
         /// <summary>
         /// Prevents read operations from deadlocking by throwing a TimeoutException if reads are not let through within <see cref="ReadWriteTimeout"/> milliseconds
         /// </summary>
-        private void ReadWait()
+        /// <remarks>Internal for the segment and span reads, which <see cref="SharedBuffer"/>'s protected reads do not carry.</remarks>
+        internal void ReadWait()
         {
             // A closed buffer's read throws ObjectDisposedException rather than wait, as its events may be disposed
             if (!IsOpen)

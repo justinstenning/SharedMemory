@@ -7,8 +7,11 @@
 
     <IsPackable>false</IsPackable>
 
-    <!-- The tests start the peer from peer\ in their own output folder. -->
+    <!-- The tests start the peer from peer\ in their own output folder. The net48 tests also build its net10.0 build, which they
+         start from peer-net10.0\ in theirs: PeerOutput names that folder, and the build keeps its own intermediate folder. -->
     <OutputPath>..\SharedMemory.Tests\bin\$(Configuration)\$(TargetFramework)\peer\</OutputPath>
+    <OutputPath Condition="'$(PeerOutput)' != ''">..\SharedMemory.Tests\bin\$(Configuration)\$(PeerOutput)\</OutputPath>
+    <IntermediateOutputPath Condition="'$(PeerOutput)' != ''">obj\$(Configuration)\cross\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 

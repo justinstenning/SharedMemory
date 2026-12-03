@@ -1345,6 +1345,59 @@ namespace SharedMemory
             FastStructure.WriteArray<T>((IntPtr)(BufferStartPtr + bufferPosition), source, index, count);
         }
 
+#if SPANS
+        /// <summary>
+        /// <see cref="WriteArrayLeased{T}(T[], int, int, long)"/> for a span: its elements, in the layout shared memory gives
+        /// <typeparamref name="T"/>, for a caller that already holds a lease on the mapping (<see cref="Enter"/>).
+        /// </summary>
+        internal void WriteSpanLeased<T>(ReadOnlySpan<T> source, long bufferPosition)
+            where T : struct
+        {
+            CheckRange(bufferPosition, (long)source.Length * FastStructure<T>.Size, "bufferPosition");
+            FastStructure<T>.CopySpanToMemory(source, BufferStartPtr + bufferPosition);
+        }
+#endif
+
+#if NET40Plus
+        /// <summary>
+        /// Writes a segment's elements at <paramref name="bufferPosition"/>, holding a lease on the mapping for the copy, as
+        /// <see cref="WriteArray{T}(T[], int, int, long)"/> writes, for the public segment calls. The segment's array must not be null.
+        /// </summary>
+        internal void WriteSegment<T>(ArraySegment<T> source, long bufferPosition)
+            where T : struct
+        {
+            Enter();
+            try
+            {
+                WriteArrayLeased(source.Array, source.Offset, source.Count, bufferPosition);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
+
+#if SPANS
+        /// <summary>
+        /// Writes a span's elements at <paramref name="bufferPosition"/>, holding a lease on the mapping for the copy, for the public
+        /// span calls.
+        /// </summary>
+        internal void WriteSpan<T>(ReadOnlySpan<T> source, long bufferPosition)
+            where T : struct
+        {
+            Enter();
+            try
+            {
+                WriteSpanLeased(source, bufferPosition);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
+
         /// <summary>
         /// Writes <paramref name="length"/> bytes from the <paramref name="source"/> into the shared memory buffer.
         /// </summary>
@@ -1488,6 +1541,59 @@ namespace SharedMemory
             CheckRange(bufferPosition, ArrayLength(destination, index, count), "bufferPosition");
             FastStructure.ReadArray<T>(destination, (IntPtr)(BufferStartPtr + bufferPosition), index, count);
         }
+
+#if SPANS
+        /// <summary>
+        /// <see cref="ReadArrayLeased{T}(T[], int, int, long)"/> for a span: as many elements as it holds, from the layout shared
+        /// memory gives <typeparamref name="T"/>, for a caller that already holds a lease on the mapping (<see cref="Enter"/>).
+        /// </summary>
+        internal void ReadSpanLeased<T>(Span<T> destination, long bufferPosition)
+            where T : struct
+        {
+            CheckRange(bufferPosition, (long)destination.Length * FastStructure<T>.Size, "bufferPosition");
+            FastStructure<T>.CopySpanFromMemory(BufferStartPtr + bufferPosition, destination);
+        }
+#endif
+
+#if NET40Plus
+        /// <summary>
+        /// Reads elements from <paramref name="bufferPosition"/> into a segment, holding a lease on the mapping for the copy, as
+        /// <see cref="ReadArray{T}(T[], int, int, long)"/> reads, for the public segment calls. The segment's array must not be null.
+        /// </summary>
+        internal void ReadSegment<T>(ArraySegment<T> destination, long bufferPosition)
+            where T : struct
+        {
+            Enter();
+            try
+            {
+                ReadArrayLeased(destination.Array, destination.Offset, destination.Count, bufferPosition);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
+
+#if SPANS
+        /// <summary>
+        /// Reads elements from <paramref name="bufferPosition"/> into a span, holding a lease on the mapping for the copy, for the
+        /// public span calls.
+        /// </summary>
+        internal void ReadSpan<T>(Span<T> destination, long bufferPosition)
+            where T : struct
+        {
+            Enter();
+            try
+            {
+                ReadSpanLeased(destination, bufferPosition);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
 
         /// <summary>
         /// Reads <paramref name="length"/> bytes into the memory location <paramref name="destination"/> from the buffer region of the shared memory.

@@ -27,6 +27,9 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+#if SPANS
+using System.Runtime.InteropServices;
+#endif
 
 namespace SharedMemory
 {
@@ -383,6 +386,62 @@ namespace SharedMemory
         /// Copies from an array into memory, with the array pinned for the whole copy.
         /// </summary>
         internal static readonly PinnedCopyDelegate CopyToMemory = BuildPinnedCopy(false);
+
+#if SPANS
+        /// <summary>
+        /// Copies <paramref name="source"/>'s elements into memory in T's layout in shared memory, as <see cref="CopyToMemory"/>
+        /// copies an array's: as one block where the running runtime lays T out that way, or T has no <see cref="Layout"/>, and
+        /// element by element, field by field, where it does not. <paramref name="memory"/> must hold
+        /// <paramref name="source"/>'s length times <see cref="Size"/> bytes.
+        /// </summary>
+        internal static unsafe void CopySpanToMemory(ReadOnlySpan<T> source, void* memory)
+        {
+            byte* to = (byte*)memory;
+            if (UsesNativeCopy)
+            {
+                // In slices whose byte count fits an int, as a span's must
+                int slice = int.MaxValue / Size;
+                while (source.Length > 0)
+                {
+                    ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(source.Slice(0, Math.Min(slice, source.Length)));
+                    bytes.CopyTo(new Span<byte>(to, bytes.Length));
+                    to += bytes.Length;
+                    source = source.Slice(bytes.Length / Size);
+                }
+                return;
+            }
+            for (int i = 0; i < source.Length; i++, to += Size)
+            {
+                T element = source[i];
+                StructureToPtr(ref element, (IntPtr)to);
+            }
+        }
+
+        /// <summary>
+        /// Copies <paramref name="destination"/>'s length of elements from memory, where they are in T's layout in shared memory,
+        /// into <paramref name="destination"/>, as <see cref="CopyFromMemory"/> copies into an array: as one block where the
+        /// running runtime lays T out that way, or T has no <see cref="Layout"/>, and element by element, field by field, where it
+        /// does not.
+        /// </summary>
+        internal static unsafe void CopySpanFromMemory(void* memory, Span<T> destination)
+        {
+            byte* from = (byte*)memory;
+            if (UsesNativeCopy)
+            {
+                int slice = int.MaxValue / Size;
+                while (destination.Length > 0)
+                {
+                    Span<byte> bytes = MemoryMarshal.AsBytes(destination.Slice(0, Math.Min(slice, destination.Length)));
+                    new ReadOnlySpan<byte>(from, bytes.Length).CopyTo(bytes);
+                    from += bytes.Length;
+                    destination = destination.Slice(bytes.Length / Size);
+                }
+                return;
+            }
+            for (int i = 0; i < destination.Length; i++, from += Size)
+                destination[i] = PtrToStructure((IntPtr)from);
+        }
+#endif
 
         private static DynamicMethod method;
         private static DynamicMethod methodLoad;

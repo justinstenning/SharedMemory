@@ -26,6 +26,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace SharedMemory
@@ -368,4 +369,37 @@ namespace SharedMemory
             Thread.Sleep(milliseconds);
         }
     }
+
+#if NET40Plus
+    /// <summary>
+    /// The timeout rule of the calls that take a <see cref="TimeSpan"/>, which <see cref="OpenOptions.Read"/> applies to
+    /// <see cref="SharedMemoryOptions.OpenTimeout"/> and <see cref="WaitHandle.WaitOne(TimeSpan)"/> applies to its timeout.
+    /// </summary>
+    internal static class WaitTimeout
+    {
+        /// <summary>
+        /// <paramref name="timeout"/> in whole milliseconds, truncated: <see cref="Timeout.Infinite"/> for
+        /// <c>Timeout.InfiniteTimeSpan</c>, and 0 to <see cref="int.MaxValue"/> otherwise. The range is checked in ticks,
+        /// before truncating, so that no value outside it truncates into it.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        internal static int ToMilliseconds(TimeSpan timeout)
+        {
+            long ticks = timeout.Ticks;
+            if (ticks == -TimeSpan.TicksPerMillisecond)
+                return Timeout.Infinite;
+            if (ticks < 0 || ticks > int.MaxValue * TimeSpan.TicksPerMillisecond)
+                throw OutOfRange(timeout);
+            return (int)(ticks / TimeSpan.TicksPerMillisecond);
+        }
+
+        // Out of line, so that a caller that inlines the check does not take in building the exception
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ArgumentOutOfRangeException OutOfRange(TimeSpan timeout)
+        {
+            return new ArgumentOutOfRangeException("timeout", timeout, "The timeout must be from zero to Int32.MaxValue milliseconds, or Timeout.InfiniteTimeSpan to wait without limit.");
+        }
+    }
+#endif
 }

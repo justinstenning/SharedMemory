@@ -21,6 +21,13 @@
     <ProjectReference Include="..\SharedMemory.Tests.Peer\SharedMemory.Tests.Peer.csproj" ReferenceOutputAssembly="false" SetTargetFramework="TargetFramework=$(TargetFramework)" />
   </ItemGroup>
 
+  <!-- The second process on .NET 10, for the net48 tests that pair .NET Framework with .NET 10: the peer's net10.0 build, against
+       the library's net10.0 build. It builds into peer-net10.0\ in this project's output folder. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <ProjectReference Include="..\SharedMemory.Tests.Peer\SharedMemory.Tests.Peer.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
+                      SetTargetFramework="TargetFramework=net10.0" AdditionalProperties="LibraryTargetFramework=net10.0;PeerOutput=$(TargetFramework)\peer-net10.0" />
+  </ItemGroup>
+
   <!-- The second process in the two-process RpcBuffer tests, net10.0 only. It builds into rpcpeer\ in this project's output folder. -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <ProjectReference Include="..\SharedMemory.Tests.RpcPeer\SharedMemory.Tests.RpcPeer.csproj" ReferenceOutputAssembly="false" />

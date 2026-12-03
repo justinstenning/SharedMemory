@@ -28,8 +28,19 @@ namespace SharedMemoryTests.Peer
     ///                              bytes written
     /// read {count} [{timeout ms}]  at offset 0 (an array's first elements, whole ints), or one circular node; replies with the
     ///                              bytes as hex
+    /// trywrite {hex} [{timeout ms}] CircularBuffer.TryWrite of the bytes, timeout 1000 by default; replies with the status.
+    ///                              Not against the .NET Framework 3.5 build, which has no TryWrite
+    /// tryread {capacity} [{timeout ms}]
+    ///                              CircularBuffer.TryRead into a byte array of that capacity, timeout 1000 by default; replies
+    ///                              with the status, the length, and the bytes read as hex. Not against the .NET Framework 3.5 build
+    /// writestamped {count} {first} BufferReadWrite.Write of Stamped.Series(count, first) through a span, at offset 0. Against
+    ///                              the builds with spans only
+    /// readstamped {count}          BufferReadWrite.Read of count Stamped structures into a span, from offset 0; replies with
+    ///                              Stamped.Describe of them. Against the builds with spans only
     /// lock read|write              BufferWithLocks.AcquireReadLock or AcquireWriteLock
     /// unlock read|write            BufferWithLocks.ReleaseReadLock or ReleaseWriteLock
+    /// runtime                      replies with the runtime, its bitness, and whether it copies Stamped as a block or field by
+    ///                              field
     /// shuttingdown                 replies True or False
     /// close                        disposes the buffer
     /// exit
@@ -102,6 +113,28 @@ namespace SharedMemoryTests.Peer
                     return Write(PeerProtocol.FromHex(args.Length > 1 ? args[1] : "")).ToString(CultureInfo.InvariantCulture);
                 case "read":
                     return PeerProtocol.ToHex(Read(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000));
+#if !LIBRARY_NET35
+                case "trywrite":
+                    return TryWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
+                case "tryread":
+                    return TryRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
+#endif
+#if LIBRARY_SPANS
+                case "writestamped":
+                    ReadWrite().Write<Stamped>(new ReadOnlySpan<Stamped>(Stamped.Series(Number(args[1]), Number(args[2]))));
+                    return null;
+                case "readstamped":
+                    var stamped = new Stamped[Number(args[1])];
+                    ReadWrite().Read<Stamped>(new Span<Stamped>(stamped));
+                    return Stamped.Describe(stamped);
+                case "arraywritestamped":
+                    StampedArray().Write(new ReadOnlySpan<Stamped>(Stamped.Series(Number(args[1]), Number(args[2]))), Number(args[3]));
+                    return null;
+                case "arraycopystamped":
+                    var copied = new Stamped[Number(args[1])];
+                    StampedArray().CopyTo(new Span<Stamped>(copied), Number(args[2]));
+                    return Stamped.Describe(copied);
+#endif
                 case "lock":
                     if (!(args[1] == "read" ? Locks().AcquireReadLock(5000) : Locks().AcquireWriteLock(5000)))
                         throw new TimeoutException("The lock was not acquired within 5 s.");
@@ -112,6 +145,8 @@ namespace SharedMemoryTests.Peer
                     else
                         Locks().ReleaseWriteLock();
                     return null;
+                case "runtime":
+                    return Runtime();
                 case "shuttingdown":
                     return Held().ShuttingDown.ToString();
                 case "close":
@@ -204,6 +239,7 @@ namespace SharedMemoryTests.Peer
                 case "readwrite": return new BufferReadWrite(name);
                 case "circular": return new CircularBuffer(name);
                 case "array": return new SharedArray<int>(name);
+                case "stampedarray": return new SharedArray<Stamped>(name);
                 default: throw new ArgumentException("Unknown buffer kind: " + kind);
             }
         }
@@ -255,6 +291,59 @@ namespace SharedMemoryTests.Peer
             else
                 data = ((EventFreeBuffer)held).ReadBytes(count);
             return data;
+        }
+
+#if !LIBRARY_NET35
+        static string TryWrite(byte[] data, int timeout)
+        {
+            return Ring().TryWrite(data, TimeSpan.FromMilliseconds(timeout)).ToString();
+        }
+
+        static string TryRead(int capacity, int timeout)
+        {
+            var data = new byte[capacity];
+            int length;
+            CircularBufferStatus status = Ring().TryRead(data, out length, TimeSpan.FromMilliseconds(timeout));
+            if (status == CircularBufferStatus.Ok)
+                Array.Resize(ref data, length);
+            else
+                data = new byte[0];
+            return status + " " + length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
+        }
+
+        static CircularBuffer Ring()
+        {
+            var ring = Held() as CircularBuffer;
+            if (ring == null)
+                throw new InvalidOperationException("The buffer is not a circular buffer.");
+            return ring;
+        }
+#endif
+
+#if LIBRARY_SPANS
+        static BufferReadWrite ReadWrite()
+        {
+            var readWrite = Held() as BufferReadWrite;
+            if (readWrite == null)
+                throw new InvalidOperationException("The buffer is not a BufferReadWrite.");
+            return readWrite;
+        }
+#endif
+
+        static string Runtime()
+        {
+            // FastStructure<T>.UsesNativeCopy is internal
+            var native = typeof(FastStructure<Stamped>).GetField("UsesNativeCopy", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            string copy = native == null ? "unknown" : (bool)native.GetValue(null) ? "as a block" : "field by field";
+            return System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", " + (Environment.Is64BitProcess ? "64" : "32") + "-bit, copies Stamped " + copy;
+        }
+
+        static SharedArray<Stamped> StampedArray()
+        {
+            var array = Held() as SharedArray<Stamped>;
+            if (array == null)
+                throw new InvalidOperationException("The buffer is not a SharedArray<Stamped>.");
+            return array;
         }
 
         static BufferWithLocks Locks()
