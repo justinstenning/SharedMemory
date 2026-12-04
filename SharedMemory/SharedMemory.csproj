@@ -17,15 +17,14 @@
   <PropertyGroup>
     <PackageId>SharedMemory</PackageId>
     <Title>SharedMemory</Title>
-    <Description>The SharedMemory library provides a set of C# classes that utilise a memory-mapped file for fast low-level inter-process communication (IPC) - specifically for sharing data between processes.
+    <Description>SharedMemory provides C# classes for fast inter-process communication (IPC) through shared memory between processes on the same machine. Every build runs on Windows; the net10.0 build also runs on Linux and macOS.
 
 It features:
  * a lock-free FIFO circular buffer
- * a simple fixed-size generic shared memory array class
- * a bi-directional RPC implementation (.NET 4.5+ / .NET Standard 2.0+ only)
- * an implementation of a shared memory buffer for read/write.
- * support for memory-mapped files in .NET 3.5/4/4.5 and .NET Standard 2.0+
- * fast generic structure reading/writing
+ * a simple fixed-size generic shared memory array
+ * a bi-directional RPC channel built on the circular buffer (not in the .NET Framework 3.5 and 4.0 builds)
+ * a shared memory buffer for reading and writing
+ * fast generic structure reading and writing
 
 Usage: https://github.com/justinstenning/SharedMemory</Description>
     <PackageTags>IPC RPC memory mapped file shared data circular ring buffer</PackageTags>
