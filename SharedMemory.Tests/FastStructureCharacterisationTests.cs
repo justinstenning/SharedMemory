@@ -83,10 +83,23 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        [DynamicCodeCondition]
         public void StructureHoldingAString_MessageNamesTheField()
         {
             Assert.AreEqual("Non-value types are not supported: field Text is of type String in structure HoldsAString", WhyRefused<HoldsAString>().Message);
             Assert.AreEqual("Non-value types are not supported: field Text is of type String in structure HoldsAString", WhyRefused<HoldsAStructureWithAString>().Message);
+        }
+
+        /// <summary>
+        /// Where the process cannot emit code, as in an app published with Native AOT, the library cannot read a structure's
+        /// fields, so the message names the structure and not the field.
+        /// </summary>
+        [TestMethod]
+        [DynamicCodeCondition(ConditionMode.Exclude)]
+        public void StructureHoldingAString_WithoutDynamicCode_MessageNamesTheStructure()
+        {
+            Assert.AreEqual("Non-value types are not supported: structure HoldsAString holds a reference", WhyRefused<HoldsAString>().Message);
+            Assert.AreEqual("Non-value types are not supported: structure HoldsAStructureWithAString holds a reference", WhyRefused<HoldsAStructureWithAString>().Message);
         }
 
         [TestMethod]
