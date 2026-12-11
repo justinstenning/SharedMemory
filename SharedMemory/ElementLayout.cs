@@ -25,6 +25,9 @@
 //   http://www.codeproject.com/Articles/14740/Fast-IPC-Communication-Using-Shared-Memory-and-Int
 using System;
 using System.Collections.Generic;
+#if NET10_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -50,6 +53,17 @@ namespace SharedMemory
     /// </remarks>
     internal sealed class ElementLayout
     {
+#if NET10_0_OR_GREATER
+        /// <summary>Why the copies need dynamic code.</summary>
+        internal const string EmitsCopies = "The field-by-field copies and the measurement of the runtime's layout are emitted with System.Reflection.Emit.";
+
+        /// <summary>
+        /// Why reading a structure's fields is safe in a trimmed app: <see cref="FastStructure{T}"/> reads them only where dynamic
+        /// code is supported, so never in a Native AOT app, which keeps no record of a structure's fields for reflection.
+        /// </summary>
+        internal const string FieldsAreKept = "Runs only where dynamic code is supported. A trimmed app that runs on the JIT keeps every instance field of a structure it keeps.";
+#endif
+
         /// <summary>
         /// A field copied as a whole: a primitive, an enum, a <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/>
         /// or <see cref="Guid"/>, or a fixed buffer.
@@ -142,6 +156,9 @@ namespace SharedMemory
 
         private static readonly FieldInfo[] NoFields = new FieldInfo[0];
 
+#if NET10_0_OR_GREATER
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = FieldsAreKept)]
+#endif
         private static bool TryDescribe(Type type, int depth, out int size, out int alignment, List<Leaf> leaves)
         {
             size = 0;
@@ -252,6 +269,9 @@ namespace SharedMemory
         /// <summary>
         /// Measures where the running runtime puts each leaf of <paramref name="type"/>, with <c>ldflda</c> on a local.
         /// </summary>
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(EmitsCopies)]
+#endif
         internal int[] RuntimeOffsets(Type type)
         {
             var method = new DynamicMethod("LeafOffsets<" + type.FullName + ">", null, new Type[1] { typeof(int[]) }, typeof(ElementLayout).Module, true);
@@ -338,6 +358,9 @@ namespace SharedMemory
         /// the byte count in the canonical layout), which keep the array pinned for the whole copy. Null if the layouts
         /// cannot be mapped onto each other.
         /// </summary>
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(EmitsCopies)]
+#endif
         internal Delegate[] BuildCopies(Type type, int[] runtimeOffsets, int runtimeSize, Type loadType, Type storeType, Type arrayCopyType)
         {
             Run[] runs = Runs(runtimeOffsets, runtimeSize);
@@ -353,6 +376,9 @@ namespace SharedMemory
             };
         }
 
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(EmitsCopies)]
+#endif
         private Delegate BuildLoad(Type type, Run[] runs, Type delegateType)
         {
             var method = new DynamicMethod("LoadFieldByField<" + type.FullName + ">", type, new Type[1] { typeof(IntPtr) }, typeof(ElementLayout).Module, true);
@@ -371,6 +397,9 @@ namespace SharedMemory
             return method.CreateDelegate(delegateType);
         }
 
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(EmitsCopies)]
+#endif
         private Delegate BuildStore(Type type, Run[] runs, Type delegateType)
         {
             var method = new DynamicMethod("StoreFieldByField<" + type.FullName + ">", null, new Type[2] { type.MakeByRefType(), typeof(IntPtr) }, typeof(ElementLayout).Module, true);
@@ -385,6 +414,9 @@ namespace SharedMemory
             return method.CreateDelegate(delegateType);
         }
 
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(EmitsCopies)]
+#endif
         private unsafe Delegate BuildArrayCopy(Type type, Run[] runs, int runtimeSize, bool intoArray, Type delegateType)
         {
             var method = new DynamicMethod((intoArray ? "CopyFromMemoryFieldByField<" : "CopyToMemoryFieldByField<") + type.FullName + ">",

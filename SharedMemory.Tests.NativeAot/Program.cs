@@ -291,6 +291,14 @@ namespace SharedMemoryTests.NativeAot
                 Same(consumer.TryRead(message, out int length, TimeSpan.FromSeconds(1)), CircularBufferStatus.Ok, "TryRead");
                 Same(Encoding.UTF8.GetString(message, 0, length), "world", "the second message");
                 Same(consumer.TryRead(message, out length, TimeSpan.FromMilliseconds(20)), CircularBufferStatus.TimedOut, "TryRead of an empty buffer");
+
+                Same(consumer.NodeCount, 4, "NodeCount");
+                Same(consumer.NodeBufferSize, 64, "NodeBufferSize");
+#pragma warning disable CS0618 // Obsolete, and still there for existing callers
+                CircularBuffer.NodeHeader header = consumer.ReadNodeHeader();
+#pragma warning restore CS0618
+                Same(header.NodeCount, 4, "ReadNodeHeader's NodeCount");
+                Same(header.NodeBufferSize, 64, "ReadNodeHeader's NodeBufferSize");
             }
         }
 
@@ -534,6 +542,8 @@ namespace SharedMemoryTests.NativeAot
             Refused<HoldsAString>("a structure holding a reference");
             Refused<KeyValuePair<int, int>>("a generic structure");
             Refused<HoldsADateTimeOffset>("a structure holding a DateTimeOffset");
+            Refused<DateTime>("DateTime");
+            Refused<DayOfWeek>("an enum");
         }
 
         private static void OptionsAndInfo()
