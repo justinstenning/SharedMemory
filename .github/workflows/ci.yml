@@ -120,6 +120,59 @@ jobs:
           name: test-results-${{ matrix.os }}-${{ matrix.combination.framework }}-${{ matrix.combination.library }}
           path: TestResults
 
+  # The net10.0 tests with dynamic code switched off, which takes the library down the path it takes in an app published
+  # with Native AOT: no emitted IL and no reflection over a structure's fields.
+  test-without-dynamic-code:
+    name: test-without-dynamic-code (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test SharedMemory.Tests/SharedMemory.Tests.csproj -c Release -f net10.0 -p:DynamicCodeSupport=false --filter "TestCategory!=Load&TestCategory!=Stress&TestCategory!=CpuTime" --logger trx --results-directory TestResults
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results-without-dynamic-code-${{ matrix.os }}
+          path: TestResults
+
+  # Publishes an app that uses every class with Native AOT, where a trim or AOT warning fails the publish, and runs it. The
+  # app also shares an array, a circular buffer and an RPC channel with a second process that runs the same code on the JIT.
+  native-aot:
+    name: native-aot (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Publish with Native AOT
+        run: dotnet publish SharedMemory.Tests.NativeAot -c Release -o artifacts/aot
+
+      - name: Build the same app for the JIT
+        run: dotnet build SharedMemory.Tests.NativeAot -c Release -p:PublishAot=false -o artifacts/jit
+
+      - name: Run
+        shell: bash
+        run: ./artifacts/aot/SharedMemory.Tests.NativeAot --peer artifacts/jit/SharedMemory.Tests.NativeAot.dll
+
   # Builds each program in the README's Example Usage from the README's own text, runs each sample as two processes, and
   # compares what they print with what the README says.
   readme-samples:
