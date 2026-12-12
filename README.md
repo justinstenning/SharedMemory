@@ -383,10 +383,10 @@ This only matters if you subclass the library's classes. The protected `BufferWi
 
 From 2.5.0 you can use the `net10.0` build in an app published with Native AOT (`<PublishAot>true</PublishAot>`) or trimmed, and it adds no trim or AOT warnings to your publish. Your app needs to target .NET 10 or later for that. An app on .NET 8 or 9 gets the `netstandard2.1` build, which emits IL at run time and so fails under Native AOT.
 
-A Native AOT app can't emit code, and it keeps no record of a structure's fields for the library to read. So there the library can't check how your process lays a structure out, or copy it field by field. It copies every structure as one block, in the layout your process gives it. In a 64-bit process that's the layout shared memory holds (see [Element sizes from 2.3.4](#element-sizes-from-234)), so a Native AOT app shares structures with other processes as a 64-bit .NET 10 app on the JIT does. Two things differ:
+A Native AOT app can't emit code, and it keeps no record of a structure's fields for the library to read. So there the library can't check how your process lays a structure out, or copy it field by field. It copies every structure as one block, in the layout your process gives it. In a 64-bit process that's the layout shared memory holds (see [Element sizes from 2.3.4](#element-sizes-from-234)), so a Native AOT app shares structures with other processes the same way as a regular 64-bit .NET 10 app. Two things differ:
 
  * The app has to be 64-bit. A 32-bit process lays some structures out differently, and without their fields the library can't tell which, so in a 32-bit Native AOT app the library's classes throw when you first use them: a `TypeInitializationException` holding a `PlatformNotSupportedException`.
- * A structure that holds a reference is refused, as on the JIT, but the exception's message names the structure and not the field.
+ * A structure that holds a reference is refused, as in a regular app, but the exception's message names the structure and not the field.
 
 Behaviour to know
 -----------------
