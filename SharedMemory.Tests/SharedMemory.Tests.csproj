@@ -16,6 +16,12 @@
     <PackageReference Include="MSTest" Version="4.5.1" />
   </ItemGroup>
 
+  <!-- The tests do not use it. On net48, MSTest's code coverage extension asks for System.Text.Json 10.0.10, which has known vulnerabilities; this
+       takes the patched version instead. Remove it once MSTest asks for 10.0.16 or later. On net10.0 the package is part of .NET and is not restored. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+  </ItemGroup>
+
   <!-- The second process in the two-process tests. It builds into peer\ in this project's output folder. -->
   <ItemGroup>
     <ProjectReference Include="..\SharedMemory.Tests.Peer\SharedMemory.Tests.Peer.csproj" ReferenceOutputAssembly="false" SetTargetFramework="TargetFramework=$(TargetFramework)" />
