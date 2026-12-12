@@ -350,6 +350,7 @@ namespace SharedMemoryTests
         /// so the layout must not drift. If a future .NET changes its layout rules, the .NET test below fails, not this one.
         /// </summary>
         [TestMethod]
+        [DynamicCodeCondition]
         public void PinnedShapes_HaveTheNet10Layout()
         {
             var check = new PinCheck();
@@ -472,6 +473,7 @@ namespace SharedMemoryTests
         /// every byte a field, laid out alike on every runtime and copied as one block.
         /// </summary>
         [TestMethod]
+        [DynamicCodeCondition]
         public void RpcPacketHeader_HasTheProtocolsLayout_AndCopiesNatively()
         {
             Assert.AreEqual(
@@ -498,6 +500,7 @@ namespace SharedMemoryTests
         /// field have no layout of their own, keeping the runtime's.
         /// </summary>
         [TestMethod]
+        [DynamicCodeCondition]
         public void CharacterisedTypes_KeepTheirSizes()
         {
             var check = new SizeCheck();
@@ -803,6 +806,7 @@ namespace SharedMemoryTests
         /// as the pinned layout, and the same values back.
         /// </summary>
         [TestMethod]
+        [DynamicCodeCondition]
         public void FieldByFieldCopies_UseTheNet10Layout()
         {
             var check = new FieldByFieldCheck();
@@ -891,6 +895,46 @@ namespace SharedMemoryTests
                     mismatches.Add(what + ": wrote past the structure");
                     return;
                 }
+            }
+        }
+
+        #endregion
+
+        #region Without dynamic code
+
+        /// <summary>
+        /// Where the process cannot emit code, as in an app published with Native AOT, the library cannot read a structure's
+        /// fields, so every type keeps the runtime's layout and is copied as a block. In a 64-bit process that is the layout in
+        /// shared memory: the sizes here are the pinned ones, and the copy tests above check the bytes.
+        /// </summary>
+        [TestMethod]
+        [DynamicCodeCondition(ConditionMode.Exclude)]
+        public void WithoutDynamicCode_EveryTypeKeepsItsSize_AndCopiesAsABlock()
+        {
+            var check = new BlockCopyCheck();
+            ForEachShape(check);
+            CharacterisedTypes.ForEach(check);
+#if HAS_RPC_BUFFER
+            check.Check<RpcPacketHeader>("RpcPacketHeader", 32);
+#endif
+            Assert.AreEqual("", string.Join("\n", check.Mismatches.ToArray()));
+        }
+
+        private class BlockCopyCheck : IShapeCheck, CharacterisedTypes.ICheck
+        {
+            public readonly List<string> Mismatches = new List<string>();
+
+            public void Check<T>(Shape<T> shape) where T : struct
+            {
+                Check<T>(shape.Name, shape.Size);
+            }
+
+            public void Check<T>(string name, int expectedSize) where T : struct
+            {
+                if (LayoutOf<T>() != "none" || !UsesNativeCopy<T>())
+                    Mismatches.Add(name + ": layout " + LayoutOf<T>() + ", copied as one block " + UsesNativeCopy<T>() + ", expected none and True");
+                if (FastStructure.SizeOf<T>() != expectedSize || FastStructure<T>.Size != expectedSize)
+                    Mismatches.Add(name + ": SizeOf " + FastStructure.SizeOf<T>() + ", Size " + FastStructure<T>.Size + ", expected " + expectedSize);
             }
         }
 

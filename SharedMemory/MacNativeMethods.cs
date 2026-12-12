@@ -83,6 +83,8 @@ namespace SharedMemory
         /// <c>shm_open(name, flags, mode)</c>. C declares it variadic, and on Apple arm64 a variadic argument goes on the stack: a mode passed in the third
         /// register never reaches it, and the object gets whatever the stack held. Six padding arguments fill the remaining argument registers, so the
         /// mode goes in the first stack slot, where the callee looks. On x64, variadic and fixed integer arguments travel alike, in registers.
+        /// <para>Never pass <see cref="O_CLOEXEC"/>: macOS marks the descriptor close-on-exec itself, and in a program built with the macOS 26.4 SDK or
+        /// later, as an app published with Native AOT is, <c>shm_open</c> refuses the flag with <c>EINVAL</c>.</para>
         /// </summary>
         internal static int ShmOpen(string name, int flags, int mode)
         {
