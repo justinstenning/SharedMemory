@@ -68,6 +68,20 @@ namespace SharedMemoryTests
                 Assert.IsFalse(Files.ObjectExists(objectName), objectName);
         }
 
+        /// <summary>
+        /// macOS marks every descriptor from shm_open close-on-exec, asked or not. The library relies on that: it passes no
+        /// O_CLOEXEC, which shm_open refuses with EINVAL in a program built with the macOS 26.4 SDK or later, such as an app
+        /// published with Native AOT.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.OSX)]
+        public void ObjectDescriptor_CloseOnExecWithoutTheFlag()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (new EventFreeBuffer(name, Size))
+                Assert.IsTrue(Files.OpensCloseOnExec(Files.ObjectNamedBy(PerUserPath(name))));
+        }
+
         [TestMethod]
         [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
         [DataRow(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupWrite)]
@@ -778,6 +792,8 @@ namespace SharedMemoryTests
             const string Library = "/usr/lib/libSystem.B.dylib";
             const int O_RDONLY = 0;
             const int ENOENT = 2;
+            const int F_GETFD = 1;
+            const int FD_CLOEXEC = 1;
 
             public struct ObjectStatus
             {
@@ -924,6 +940,25 @@ namespace SharedMemoryTests
                 }
             }
 
+            /// <summary>
+            /// Whether a descriptor that shm_open gives for the object, without O_CLOEXEC, is close-on-exec.
+            /// </summary>
+            public static bool OpensCloseOnExec(string objectName)
+            {
+                int fd = shm_open(objectName, O_RDONLY, 0);
+                Assert.IsTrue(fd >= 0, "shm_open " + objectName + ": " + Marshal.GetLastPInvokeError());
+                try
+                {
+                    int flags = fcntl(fd, F_GETFD);
+                    Assert.IsTrue(flags >= 0, "fcntl " + objectName + ": " + Marshal.GetLastPInvokeError());
+                    return (flags & FD_CLOEXEC) != 0;
+                }
+                finally
+                {
+                    close(fd);
+                }
+            }
+
             public static void RemoveObject(string objectName)
             {
                 Assert.AreEqual(0, shm_unlink(objectName), "shm_unlink " + objectName + ": " + Marshal.GetLastPInvokeError());
@@ -956,6 +991,8 @@ namespace SharedMemoryTests
             [DllImport(Library, SetLastError = true)] static extern int shm_unlink(string name);
             [DllImport(Library, SetLastError = true)] static extern int fstat(int fd, Stat* status);
             [DllImport(Library, SetLastError = true)] static extern int close(int fd);
+            // F_GETFD takes no third argument, so fcntl's variadic declaration does not matter here either.
+            [DllImport(Library, SetLastError = true)] static extern int fcntl(int fd, int command);
             [DllImport(Library, SetLastError = true)] static extern int getsid(int pid);
             [DllImport(Library)] static extern uint geteuid();
         }

@@ -64,7 +64,7 @@ namespace SharedMemory
         {
             get
             {
-                return HeaderOffset + Marshal.SizeOf(typeof(SharedHeader)) + BufferSize;
+                return HeaderOffset + HeaderSize + BufferSize;
             }
         }
 
@@ -111,6 +111,21 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The size of <see cref="SharedHeader"/> in bytes
+        /// </summary>
+        private static int HeaderSize
+        {
+            get
+            {
+#if NET10_0_OR_GREATER
+                return Marshal.SizeOf<SharedHeader>();
+#else
+                return Marshal.SizeOf(typeof(SharedHeader));
+#endif
+            }
+        }
+
+        /// <summary>
         /// Where the header starts within the shared memory
         /// </summary>
         protected virtual long HeaderOffset
@@ -128,7 +143,7 @@ namespace SharedMemory
         {
             get
             {
-                return HeaderOffset + Marshal.SizeOf(typeof(SharedHeader));
+                return HeaderOffset + HeaderSize;
             }
         }
 
@@ -415,14 +430,14 @@ namespace SharedMemory
 
                     // Retrieve the header from the shared memory in order to initialise the correct size. The view is ReadWrite: the
                     // header is read with interlocked instructions, which write, and fault on a read-only page
-                    using (var headerView = Mmf.CreateViewAccessor(0, HeaderOffset + Marshal.SizeOf(typeof(SharedHeader)), MemoryMappedFileAccess.ReadWrite))
+                    using (var headerView = Mmf.CreateViewAccessor(0, HeaderOffset + HeaderSize, MemoryMappedFileAccess.ReadWrite))
                     {
                         byte* headerPtr = null;
                         headerView.SafeMemoryMappedViewHandle.AcquirePointer(ref headerPtr);
                         try
                         {
                             var header = (SharedHeader*)(headerPtr + HeaderOffset);
-                            BufferSize = WaitForHeader(header, wait, attached) - Marshal.SizeOf(typeof(SharedHeader));
+                            BufferSize = WaitForHeader(header, wait, attached) - HeaderSize;
                         }
                         finally
                         {
@@ -435,7 +450,7 @@ namespace SharedMemory
                     View.SafeMemoryMappedViewHandle.AcquirePointer(ref ViewPtr);
                     _viewHandle = View.SafeMemoryMappedViewHandle;
                     Header = (SharedHeader*)(ViewPtr + HeaderOffset);
-                    BufferStartPtr = ViewPtr + HeaderOffset + Marshal.SizeOf(typeof(SharedHeader));
+                    BufferStartPtr = ViewPtr + HeaderOffset + HeaderSize;
                 }
 
                 // Create-or-open: the buffer already there must have the size this instance asked for
@@ -595,7 +610,7 @@ namespace SharedMemory
                     {
                         // Everything the owner wrote before the ready flag is visible from here, the size included
                         size = Interlocked.Read(ref header->SharedMemorySize);
-                        if (size <= HeaderOffset + Marshal.SizeOf(typeof(SharedHeader)))
+                        if (size <= HeaderOffset + HeaderSize)
                             throw new InvalidOperationException(String.Format("The shared memory \"{0}\" is damaged: its header gives a size of {1} bytes, which leaves no room after the 16-byte header.", Name, size));
                         return size;
                     }
@@ -1012,10 +1027,8 @@ namespace SharedMemory
                 using (MemoryMappedFile file = mapping.File)
                 {
                     // The shared header first; a ring's node header after it only where the header says it is there
-                    int headerSize = Marshal.SizeOf(typeof(SharedHeader));
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
-                    int ringHeaderSize = headerSize + Marshal.SizeOf(typeof(CircularBuffer.NodeHeader));
-#pragma warning restore CS0618
+                    int headerSize = HeaderSize;
+                    int ringHeaderSize = headerSize + CircularBuffer.NodeHeaderSize;
                     info = ReadInfo(name, file, headerSize);
                     if (info.NodeCount < 0)
                         info = ReadInfo(name, file, ringHeaderSize);
@@ -1091,10 +1104,8 @@ namespace SharedMemory
         private static SharedBufferInfo ReadInfo(string name, byte* pointer, long length)
         {
             var header = (SharedHeader*)pointer;
-            int headerSize = Marshal.SizeOf(typeof(SharedHeader));
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
-            int ringHeaderSize = headerSize + Marshal.SizeOf(typeof(CircularBuffer.NodeHeader));
-#pragma warning restore CS0618
+            int headerSize = HeaderSize;
+            int ringHeaderSize = headerSize + CircularBuffer.NodeHeaderSize;
 
             // In an opener's order: the size, Shutdown, then the marker (WaitForHeader)
             long size = Interlocked.Read(ref header->SharedMemorySize);
@@ -1725,8 +1736,8 @@ namespace SharedMemory
             {
                 // The existing shared memory mapping, a whole number of pages: size the buffer from its header
                 ViewPtr = _mapping.Pointer;
-                BufferSize = WaitForHeader((SharedHeader*)(ViewPtr + HeaderOffset), wait, exactKind) - Marshal.SizeOf(typeof(SharedHeader));
-                BufferStartPtr = ViewPtr + HeaderOffset + Marshal.SizeOf(typeof(SharedHeader));
+                BufferSize = WaitForHeader((SharedHeader*)(ViewPtr + HeaderOffset), wait, exactKind) - HeaderSize;
+                BufferStartPtr = ViewPtr + HeaderOffset + HeaderSize;
             }
             _mappedView = new System.IO.UnmanagedMemoryAccessor(_mapping.Memory, 0, SharedMemorySize, System.IO.FileAccess.ReadWrite);
             Header = (SharedHeader*)(ViewPtr + HeaderOffset);

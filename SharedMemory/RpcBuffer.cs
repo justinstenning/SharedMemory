@@ -1036,9 +1036,16 @@ namespace SharedMemory
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
             // thread pool hop as well
+#if NET10_0_OR_GREATER
+            // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
+            // method, but not a subclass's methods for reflection to find by name.
+            sendMessageOverridden = GetType() != typeof(RpcBuffer)
+                && new Func<MessageType, RpcRequest, byte[], ulong, int, CancellationToken, Task<RpcResponse>>(SendMessage).Method.DeclaringType != typeof(RpcBuffer);
+#else
             sendMessageOverridden = GetType().GetMethod(nameof(SendMessage), BindingFlags.Instance | BindingFlags.NonPublic, null,
                 new[] { typeof(MessageType), typeof(RpcRequest), typeof(byte[]), typeof(ulong), typeof(int), typeof(CancellationToken) }, null)
                 .DeclaringType != typeof(RpcBuffer);
+#endif
 
 #if NET10_0_OR_GREATER
             // On Linux and macOS the owner is the instance that creates the channel's election file, as a buffer's file is created.

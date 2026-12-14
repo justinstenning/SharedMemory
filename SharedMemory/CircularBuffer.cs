@@ -101,6 +101,38 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The size of <see cref="NodeHeader"/> in bytes
+        /// </summary>
+        internal static int NodeHeaderSize
+        {
+            get
+            {
+#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
+#if NET10_0_OR_GREATER
+                return Marshal.SizeOf<NodeHeader>();
+#else
+                return Marshal.SizeOf(typeof(NodeHeader));
+#endif
+#pragma warning restore CS0618
+            }
+        }
+
+        /// <summary>
+        /// The size of <see cref="Node"/> in bytes
+        /// </summary>
+        private static int NodeSize
+        {
+            get
+            {
+#if NET10_0_OR_GREATER
+                return Marshal.SizeOf<Node>();
+#else
+                return Marshal.SizeOf(typeof(Node));
+#endif
+            }
+        }
+
+        /// <summary>
         /// The offset relative to <see cref="SharedBuffer.BufferStartPtr"/> where the node header starts within the buffer region of the shared memory
         /// </summary>
         protected virtual long NodeHeaderOffset
@@ -118,9 +150,7 @@ namespace SharedMemory
         {
             get
             {
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
-                return NodeHeaderOffset + Marshal.SizeOf(typeof(NodeHeader));
-#pragma warning restore CS0618
+                return NodeHeaderOffset + NodeHeaderSize;
             }
         }
 
@@ -131,7 +161,7 @@ namespace SharedMemory
         {
             get
             {
-                return NodeOffset + (Marshal.SizeOf(typeof(Node)) * NodeCount);
+                return NodeOffset + (NodeSize * NodeCount);
             }
         }
 
@@ -428,10 +458,8 @@ namespace SharedMemory
             Open();
         }
 
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
         private CircularBuffer(string name, int nodeCount, int nodeBufferSize, bool ownsSharedMemory, SharedMemoryOptions options)
-            : base(name, Marshal.SizeOf(typeof(NodeHeader)) + (Marshal.SizeOf(typeof(Node)) * nodeCount) + (nodeCount * (long)nodeBufferSize), ownsSharedMemory, options)
-#pragma warning restore CS0618
+            : base(name, NodeHeaderSize + (NodeSize * nodeCount) + (nodeCount * (long)nodeBufferSize), ownsSharedMemory, options)
         {
             #region Argument validation
             if (ownsSharedMemory && nodeCount < 2)
@@ -452,10 +480,23 @@ namespace SharedMemory
                 _requestedNodeBufferSize = nodeBufferSize;
             }
 
+#if NET10_0_OR_GREATER
+            // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
+            // method, but not a subclass's methods for reflection to find by name.
+            if (GetType() != typeof(CircularBuffer))
+            {
+                _overridesGetNodeForWriting = new GetNodeDelegate(GetNodeForWriting).Method.DeclaringType != typeof(CircularBuffer);
+                _overridesGetNodeForReading = new GetNodeDelegate(GetNodeForReading).Method.DeclaringType != typeof(CircularBuffer);
+            }
+#else
             _overridesGetNodeForWriting = Overrides("GetNodeForWriting");
             _overridesGetNodeForReading = Overrides("GetNodeForReading");
+#endif
         }
 
+#if NET10_0_OR_GREATER
+        private delegate Node* GetNodeDelegate(int timeout);
+#else
         // Whether this instance's type overrides CircularBuffer's protected method of that name, which takes a timeout
         private bool Overrides(string methodName)
         {
@@ -467,6 +508,7 @@ namespace SharedMemory
             }
             return false;
         }
+#endif
 
         #endregion
 
@@ -560,7 +602,7 @@ namespace SharedMemory
             if (NodeCount < 2 || NodeBufferSize < 1)
                 throw new InvalidOperationException(String.Format("The circular buffer \"{0}\" is damaged: its header gives {1} nodes of {2} bytes, where a circular buffer has at least 2 nodes of at least 1 byte.", Name, NodeCount, NodeBufferSize));
 
-            long nodeListEnd = NodeOffset + (long)Marshal.SizeOf(typeof(Node)) * NodeCount;
+            long nodeListEnd = NodeOffset + (long)NodeSize * NodeCount;
             long nodeBuffersEnd = _nodeBufferOffset + (long)NodeBufferSize * NodeCount;
             if (NodeOffset < 0 || _nodeBufferOffset < 0 || nodeListEnd > BufferSize || nodeBuffersEnd > BufferSize)
                 throw new InvalidOperationException(String.Format("The circular buffer \"{0}\" is damaged: its header gives {1} nodes of {2} bytes, which need {3} bytes, but it holds {4}.", Name, NodeCount, NodeBufferSize, Math.Max(nodeListEnd, nodeBuffersEnd), BufferSize));
@@ -1595,7 +1637,11 @@ namespace SharedMemory
             Enter();
             try
             {
+#if NET10_0_OR_GREATER
+                return Marshal.PtrToStructure<NodeHeader>(new IntPtr(_nodeHeader));
+#else
                 return (NodeHeader)Marshal.PtrToStructure(new IntPtr(_nodeHeader), typeof(NodeHeader));
+#endif
             }
             finally
             {

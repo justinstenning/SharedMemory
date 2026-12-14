@@ -26,7 +26,12 @@
 using System;
 using System.Linq;
 using System.Reflection;
+#if NET10_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+#else
 using System.Reflection.Emit;
+#endif
 #if SPANS
 using System.Runtime.InteropServices;
 #endif
@@ -34,7 +39,7 @@ using System.Runtime.InteropServices;
 namespace SharedMemory
 {
     /// <summary>
-    /// Provides fast reading and writing of generic structures to a memory location using IL emitted functions.
+    /// Provides fast reading and writing of generic structures to a memory location.
     /// </summary>
     /// <remarks>
     /// Shared memory holds each structure in one layout in every process: the layout 64-bit .NET 10 gives it. So processes on
@@ -44,11 +49,14 @@ namespace SharedMemory
     /// <see cref="IntPtr"/>, a <see cref="UIntPtr"/>, a pointer, a generic structure, or a .NET structure other than
     /// <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/> and <see cref="Guid"/> keep the runtime's own
     /// layout, which is not portable across bitness or runtimes.
+    /// <para>The .NET 10 build copies with <c>System.Runtime.CompilerServices.Unsafe</c>, so it works in an app published with
+    /// Native AOT; see <see cref="FastStructure{T}"/> for what differs there. The other builds emit their copies with
+    /// System.Reflection.Emit.</para>
     /// </remarks>
     public static class FastStructure
     {
         /// <summary>
-        /// Retrieve a pointer to the passed generic structure type. This is achieved by emitting a <see cref="DynamicMethod"/> to retrieve a pointer to the structure.
+        /// Retrieve a pointer to the passed generic structure type.
         /// </summary>
         /// <typeparam name="T"></typeparam>
         /// <param name="structure"></param>
@@ -61,7 +69,7 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Loads the generic value type <typeparamref name="T"/> from a pointer. This is achieved by emitting a <see cref="DynamicMethod"/> that returns the value in the memory location as a <typeparamref name="T"/>.
+        /// Loads the generic value type <typeparamref name="T"/> from a pointer: returns the value in the memory location as a <typeparamref name="T"/>.
         /// <para>The equivalent non-generic C# code:</para>
         /// <code>
         /// unsafe MyStruct ReadFromPointer(byte* pointer)
@@ -80,7 +88,7 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Writes the generic value type <typeparamref name="T"/> to the location specified by a pointer. This is achieved by emitting a <see cref="DynamicMethod"/> that copies the value from the referenced structure into the specified memory location.
+        /// Writes the generic value type <typeparamref name="T"/> to the location specified by a pointer: copies the value from the referenced structure into the specified memory location.
         /// <para>There is no exact equivalent possible in C#, the closest possible (generates the same IL) is the following code:</para>
         /// <code>
         /// unsafe void WriteToPointer(ref SharedHeader dest, ref SharedHeader src)
@@ -300,7 +308,8 @@ namespace SharedMemory
     }
 
     /// <summary>
-    /// Emits optimized IL for the reading and writing of structures to/from memory.
+    /// Fast reading and writing of structures to/from memory: with <c>System.Runtime.CompilerServices.Unsafe</c> in the .NET 10 build,
+    /// and with emitted IL in the others.
     /// <para>For a 32-byte structure with 1 million iterations:</para>
     /// <para>The <see cref="FastStructure{T}.PtrToStructure"/> method performs approx. 20x faster than
     /// <see cref="System.Runtime.InteropServices.Marshal.PtrToStructure(IntPtr, Type)"/> (8ms vs 160ms), and about 1.6x slower than the non-generic equivalent (8ms vs 5ms)</para>
@@ -314,6 +323,10 @@ namespace SharedMemory
     /// Structures holding an <see cref="IntPtr"/>, a <see cref="UIntPtr"/>, a pointer, a generic structure, or a .NET structure
     /// other than <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/> and <see cref="Guid"/> keep the
     /// runtime's own layout.
+    /// <para>In a process without dynamic code, such as an app published with Native AOT, T's fields cannot be read and no copy
+    /// can be emitted, so T always keeps the running runtime's layout and is copied as a block of memory. In a 64-bit process
+    /// that is the layout above. A 32-bit process lays some structures out another way, so there every T is refused with a
+    /// <see cref="PlatformNotSupportedException"/>.</para>
     /// </remarks>
     /// <typeparam name="T"></typeparam>
     public static class FastStructure<T>
@@ -341,19 +354,19 @@ namespace SharedMemory
         public delegate void StructureToPtrDelegate(ref T value, IntPtr pointer);
         
         /// <summary>
-        /// The <see cref="GetPtrDelegate"/> delegate for the generated IL to retrieve a pointer to the structure. The pointer is to
+        /// The <see cref="GetPtrDelegate"/> delegate to retrieve a pointer to the structure. The pointer is to
         /// the structure in managed memory, in the running runtime's layout: where T is copied field by field, that layout is not
         /// the one in shared memory, and its size is not <see cref="Size"/>.
         /// </summary>
         public unsafe readonly static GetPtrDelegate GetPtr = BuildFunction();
 
         /// <summary>
-        /// The <see cref="PtrToStructureDelegate"/> delegate for the generated IL to retrieve a structure from a specified memory address.
+        /// The <see cref="PtrToStructureDelegate"/> delegate to retrieve a structure from a specified memory address.
         /// </summary>
         public readonly static PtrToStructureDelegate PtrToStructure = BuildLoadFromPointerFunction();
 
         /// <summary>
-        /// The <see cref="StructureToPtrDelegate"/> delegate for the generated IL to store a structure at the specified memory address.
+        /// The <see cref="StructureToPtrDelegate"/> delegate to store a structure at the specified memory address.
         /// </summary>
         public readonly static StructureToPtrDelegate StructureToPtr = BuildWriteToPointerFunction();
 
@@ -443,9 +456,11 @@ namespace SharedMemory
         }
 #endif
 
+#if !NET10_0_OR_GREATER
         private static DynamicMethod method;
         private static DynamicMethod methodLoad;
         private static DynamicMethod methodWrite;
+#endif
 
         /// <summary>
         /// T's layout in shared memory, the same in every process; null if T has none, such as a structure holding an
@@ -465,6 +480,20 @@ namespace SharedMemory
         /// <exception cref="ArgumentException">Thrown if the type T is incompatible</exception>
         static FastStructure()
         {
+#if NET10_0_OR_GREATER
+            // Without dynamic code, as in an app published with Native AOT, T's fields cannot be read: the app keeps no record
+            // of them for reflection. So T keeps the layout this runtime gives it, copied as a block.
+            if (!RuntimeFeature.IsDynamicCodeSupported)
+            {
+                if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                    throw new ArgumentException(String.Format("Non-value types are not supported: structure {0} holds a reference", typeof(T).Name));
+                // A 64-bit process lays T out as shared memory holds it. A 32-bit one lays some structures out another way,
+                // such as most that hold a DateTime, and without T's fields there is no telling which.
+                if (IntPtr.Size != 8)
+                    throw new PlatformNotSupportedException("SharedMemory needs a 64-bit process where dynamic code is not supported, as in an app published with Native AOT: it cannot check that a 32-bit process lays " + typeof(T).Name + " out as other processes do.");
+                return;
+            }
+#endif
             // Performs compatibility checks upon T
             CheckTypeCompatibility(typeof(T));
 
@@ -501,6 +530,9 @@ namespace SharedMemory
         /// <see cref="PtrToStructureDelegate"/>, the <see cref="StructureToPtrDelegate"/>, and the array copies from and to
         /// memory. Null if T has no <see cref="Layout"/>.
         /// </summary>
+#if NET10_0_OR_GREATER
+        [RequiresDynamicCode(ElementLayout.EmitsCopies)]
+#endif
         internal static Delegate[] BuildFieldByFieldCopies()
         {
             ElementLayout layout = ElementLayout.For(typeof(T));
@@ -512,6 +544,11 @@ namespace SharedMemory
 
         private static int BuildSizeOf()
         {
+#if NET10_0_OR_GREATER
+            // Marshal.SizeOf still runs so that the types it refuses, such as generic structures, are refused as before.
+            Marshal.SizeOf<T>();
+            return Unsafe.SizeOf<T>();
+#else
             // Marshal.SizeOf still runs so that the types it refuses, such as generic structures, are refused as before.
             System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
 
@@ -522,15 +559,19 @@ namespace SharedMemory
             generator.Emit(OpCodes.Sizeof, typeof(T));
             generator.Emit(OpCodes.Ret);
             return ((SizeOfDelegate)sizeOf.CreateDelegate(typeof(SizeOfDelegate)))();
+#endif
         }
 
         /// <summary>
-        /// Emits a copy between memory and an array that holds a reference to the array's first element in a pinned local, so
+        /// A copy between memory and an array that holds a reference to the array's first element in a pinned local, so
         /// that a garbage collection cannot move the array while the copy runs. A pinned <see cref="System.Runtime.InteropServices.GCHandle"/>
         /// cannot do this for every T: the .NET Framework refuses one for an array of structures with bool or char fields.
         /// </summary>
         private static unsafe PinnedCopyDelegate BuildPinnedCopy(bool intoArray)
         {
+#if NET10_0_OR_GREATER
+            return intoArray ? new PinnedCopyDelegate(CopyBlockFromMemory) : new PinnedCopyDelegate(CopyBlockToMemory);
+#else
             DynamicMethod copy = new DynamicMethod((intoArray ? "CopyFromMemory<" : "CopyToMemory<") + typeof(T).FullName + ">",
                 null, new Type[4] { typeof(T[]), typeof(int), typeof(void*), typeof(long) }, typeof(FastStructure).Module, true);
 
@@ -577,10 +618,47 @@ namespace SharedMemory
 #endif
             generator.Emit(OpCodes.Ret);
             return (PinnedCopyDelegate)copy.CreateDelegate(typeof(PinnedCopyDelegate));
+#endif
         }
+
+#if NET10_0_OR_GREATER
+        private static unsafe void CopyBlockFromMemory(T[] array, int index, void* memory, long byteCount)
+        {
+            fixed (byte* element = &Unsafe.As<T, byte>(ref array[index]))
+            {
+                Buffer.MemoryCopy(memory, element, byteCount, byteCount);
+            }
+        }
+
+        private static unsafe void CopyBlockToMemory(T[] array, int index, void* memory, long byteCount)
+        {
+            fixed (byte* element = &Unsafe.As<T, byte>(ref array[index]))
+            {
+                Buffer.MemoryCopy(element, memory, byteCount, byteCount);
+            }
+        }
+
+        private static unsafe void* AddressOf(ref T value)
+        {
+            return Unsafe.AsPointer(ref value);
+        }
+
+        private static unsafe T Load(IntPtr pointer)
+        {
+            return Unsafe.Read<T>((void*)pointer);
+        }
+
+        private static unsafe void Store(ref T value, IntPtr pointer)
+        {
+            Unsafe.Copy((void*)pointer, ref value);
+        }
+#endif
 
         private unsafe static GetPtrDelegate BuildFunction()
         {
+#if NET10_0_OR_GREATER
+            return AddressOf;
+#else
             method = new DynamicMethod("GetStructurePtr<" + typeof(T).FullName + ">",
                 typeof(void*), new Type[1] { typeof(T).MakeByRefType() }, typeof(FastStructure).Module);
 
@@ -589,10 +667,14 @@ namespace SharedMemory
             generator.Emit(OpCodes.Conv_U);
             generator.Emit(OpCodes.Ret);
             return (GetPtrDelegate)method.CreateDelegate(typeof(GetPtrDelegate));
+#endif
         }
 
         private static unsafe PtrToStructureDelegate BuildLoadFromPointerFunction()
         {
+#if NET10_0_OR_GREATER
+            return Load;
+#else
             methodLoad = new DynamicMethod("PtrToStructure<" + typeof(T).FullName + ">",
                 typeof(T), new Type[1] { typeof(IntPtr) }, typeof(FastStructure).Module);
 
@@ -602,10 +684,14 @@ namespace SharedMemory
             generator.Emit(OpCodes.Ret);
 
             return (PtrToStructureDelegate)methodLoad.CreateDelegate(typeof(PtrToStructureDelegate));
+#endif
         }
 
         private static unsafe StructureToPtrDelegate BuildWriteToPointerFunction()
         {
+#if NET10_0_OR_GREATER
+            return Store;
+#else
             methodWrite = new DynamicMethod("StructureToPtr<" + typeof(T).FullName + ">",
                 null, new Type[2] { typeof(T).MakeByRefType(), typeof(IntPtr) }, typeof(FastStructure).Module);
 
@@ -616,8 +702,12 @@ namespace SharedMemory
             generator.Emit(OpCodes.Stobj, typeof(T));
             generator.Emit(OpCodes.Ret);
             return (StructureToPtrDelegate)methodWrite.CreateDelegate(typeof(StructureToPtrDelegate));
+#endif
         }
 
+#if NET10_0_OR_GREATER
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = ElementLayout.FieldsAreKept)]
+#endif
         private static void CheckTypeCompatibility(Type t, System.Collections.Generic.HashSet<Type> checkedItems = null)
         {
             if (checkedItems == null)

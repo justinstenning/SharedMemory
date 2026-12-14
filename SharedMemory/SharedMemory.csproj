@@ -53,6 +53,9 @@ Usage: https://github.com/justinstenning/SharedMemory</Description>
   <!-- SPANS: the builds with the span overloads, netstandard2.1 and net10.0 -->
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net10.0'">
     <DefineConstants>NETCORE;NET40Plus;SPANS</DefineConstants>
+    <!-- The net10.0 build works in an app published with Native AOT, and in a trimmed one. This turns on the trim, AOT and
+         single-file analyzers for it, and marks the assembly as trimmable. -->
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'netstandard2.1'">

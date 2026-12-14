@@ -644,7 +644,7 @@ namespace SharedMemory
         /// </summary>
         static Mapping CreateObject(string objectName, string name, long size)
         {
-            int fd = ShmOpen(objectName, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, PrivateFile);
+            int fd = ShmOpen(objectName, O_RDWR | O_CREAT | O_EXCL, PrivateFile);
             if (fd < 0)
                 throw Failure(Marshal.GetLastPInvokeError(), "create the object " + objectName + " for", "'" + name + "'");
             try
@@ -680,7 +680,7 @@ namespace SharedMemory
         /// <exception cref="FileNotFoundException">The object is gone, though its lock file is held: launchd removes a user's objects when the user logs out.</exception>
         static Mapping OpenObject(string objectName, string name, string path, bool emptyAllowed)
         {
-            int fd = ShmOpen(objectName, O_RDWR | O_CLOEXEC, 0);
+            int fd = ShmOpen(objectName, O_RDWR, 0);
             if (fd < 0)
             {
                 int error = Marshal.GetLastPInvokeError();
