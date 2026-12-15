@@ -41,11 +41,11 @@ namespace SharedMemoryTests.ReadmeSamples
         public const string Section = "Example Usage";
 
         /// <summary>The section's <c>###</c> headings, in order. A sample that goes missing or is renamed fails the check.</summary>
-        public static readonly string[] SampleNames = { "SharedArray", "BufferReadWrite", "CircularBuffer", "RpcBuffer" };
+        public static readonly string[] SampleNames = { "SharedArray", "BufferReadWrite", "CircularBuffer", "RpcBuffer", "RpcBufferOptions" };
 
-        // A call to the library: a read, a write or a request, or one of the four classes' constructors.
+        // A call to the library: a read, a write, a request or a post, or one of the four classes' constructors.
         static readonly Regex libraryCall = new Regex(
-            @"(?:\.\s*(?:Read|Write|RemoteRequest|RemoteRequestAsync)\b\s*(?:<[^<>()]*>)?" +
+            @"(?:\.\s*(?:Read|Write|RemoteRequest|RemoteRequestAsync|Post)\b\s*(?:<[^<>()]*>)?" +
             @"|\bnew\s+(?:SharedArray\s*<[^<>()]*>|BufferReadWrite|CircularBuffer|RpcBuffer))\s*\(");
 
         static readonly Regex number = new Regex(
@@ -53,7 +53,7 @@ namespace SharedMemoryTests.ReadmeSamples
 
         /// <summary>
         /// Reads the section's samples, and adds to <paramref name="problems"/> everything about the section that is not
-        /// as the samples need it: four <c>###</c> headings, and under each two <c>csharp</c> blocks and two or three
+        /// as the samples need it: five <c>###</c> headings, and under each two <c>csharp</c> blocks and two or three
         /// <c>text</c> blocks, with no other code in the section.
         /// </summary>
         public static List<Sample> Parse(string[] lines, List<string> problems)
@@ -142,7 +142,7 @@ namespace SharedMemoryTests.ReadmeSamples
 
         /// <summary>
         /// The calls in a program that pass a bare number after their first argument, where a reader cannot tell a timeout
-        /// from a start index or a buffer position. Covers the library's reads, writes and requests and its constructors.
+        /// from a start index or a buffer position. Covers the library's reads, writes, requests and posts and its constructors.
         /// </summary>
         public static List<string> BareNumbers(string[] program)
         {

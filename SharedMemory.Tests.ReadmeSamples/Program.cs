@@ -20,8 +20,8 @@ namespace SharedMemoryTests.ReadmeSamples
     /// </code>
     /// What the section must hold, which is all that is read of it:
     /// <code>
-    /// ### SharedArray         the four samples, under these headings and in this order:
-    ///                         SharedArray, BufferReadWrite, CircularBuffer, RpcBuffer
+    /// ### SharedArray         the five samples, under these headings and in this order:
+    ///                         SharedArray, BufferReadWrite, CircularBuffer, RpcBuffer, RpcBufferOptions
     /// ```csharp               the first program, a whole Program.cs. It creates what the sample shares, prints at least
     ///                         one line, then waits for Enter
     /// ```csharp               the second program, which is started once the first has printed its lines
@@ -88,7 +88,7 @@ namespace SharedMemoryTests.ReadmeSamples
 
             var problems = new List<string>();
             List<Sample> samples = Readme.Parse(File.ReadAllLines(readme), problems);
-            if (!Check("the section holds the four samples, each two programs with their output", problems))
+            if (!Check("the section holds the five samples, each two programs with their output", problems))
                 return Finish();
 
             Check("no call to the library passes a bare number after its first argument",
