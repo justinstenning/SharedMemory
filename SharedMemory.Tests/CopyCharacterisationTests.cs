@@ -611,5 +611,123 @@ namespace SharedMemoryTests
         }
 
         #endregion
+
+        #region Pointer copies through a buffer
+
+        // Unlike the tests above, these make a buffer, so they run wherever the library build under test has buffers: every
+        // build on Windows, and the .NET 10 build on Linux and macOS. Elsewhere they are inconclusive.
+
+        private static BufferReadWrite PatternBuffer()
+        {
+            BufferReadWrite buffer;
+            try
+            {
+                buffer = new BufferReadWrite(Guid.NewGuid().ToString(), 3 * RangeBytes);
+            }
+            catch (PlatformNotSupportedException)
+            {
+                Assert.Inconclusive("This build of the library has no buffers on this OS.");
+                throw;
+            }
+            buffer.Write(Pattern());
+            return buffer;
+        }
+
+        private static byte[] Contents(BufferReadWrite buffer)
+        {
+            var bytes = new byte[3 * RangeBytes];
+            buffer.Read(bytes);
+            return bytes;
+        }
+
+        [TestMethod]
+        [DataRow(0, 4096)]
+        [DataRow(10240, 4096)]
+        [DataRow(3 * RangeBytes - 4096, 4096)]
+        [DataRow(0, 3 * RangeBytes)]
+        [DataRow(3 * RangeBytes - 1, 1)]
+        [DataRow(5, 0)]
+        public void PointerCopies_ThroughABuffer_ArriveWhole(int position, int length)
+        {
+            IntPtr source = Marshal.AllocHGlobal(length + 1);
+            IntPtr destination = Marshal.AllocHGlobal(length + 1);
+            try
+            {
+                byte* from = (byte*)source;
+                byte* to = (byte*)destination;
+                for (int i = 0; i < length; i++)
+                    from[i] = (byte)(i * 7 + 3);
+                to[length] = 0xEE;
+
+                using (BufferReadWrite buffer = PatternBuffer())
+                {
+                    byte[] expected = Pattern();
+                    for (int i = 0; i < length; i++)
+                        expected[position + i] = from[i];
+
+                    // Write(IntPtr, int, long): the range asked, and nothing beside it
+                    buffer.Write(source, length, position);
+                    SameBytes(expected, Contents(buffer), "Write(IntPtr)");
+
+                    // Read(IntPtr, int, long): the same bytes back, and nothing past them
+                    buffer.Read(destination, length, position);
+                    for (int i = 0; i < length; i++)
+                    {
+                        if (to[i] != from[i])
+                            Assert.Fail("Read(IntPtr): byte " + i + " is " + to[i].ToString("X2") + ", written " + from[i].ToString("X2"));
+                    }
+                    Assert.AreEqual(0xEE, to[length], "Read(IntPtr) wrote past the length asked");
+
+                    // A second buffer's read, into the first's own range through Write(Action<IntPtr>)
+                    using (BufferReadWrite second = PatternBuffer())
+                    {
+                        byte[] across = Contents(buffer);
+                        byte[] pattern = Pattern();
+                        int other = 3 * RangeBytes - length - position;
+                        for (int i = 0; i < length; i++)
+                            across[position + i] = pattern[other + i];
+
+                        buffer.Write(pointer => second.Read(pointer, length, other), position);
+                        SameBytes(across, Contents(buffer), "a second buffer's Read(IntPtr) into the first");
+                        SameBytes(pattern, Contents(second), "the second buffer after its read");
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(source);
+                Marshal.FreeHGlobal(destination);
+            }
+        }
+
+        [TestMethod]
+        [DataRow(1)]
+        [DataRow(7)]
+        [DataRow(64)]
+        [DataRow(4096)]
+        [DataRow(-1)]
+        [DataRow(-7)]
+        [DataRow(-64)]
+        [DataRow(-4096)]
+        public void PointerCopies_ThroughABuffer_MoveAsMemmove(int distance)
+        {
+            byte[] before = Pattern();
+
+            // Read(IntPtr, int, long) into a pointer that many bytes from its source, inside the same buffer
+            using (BufferReadWrite buffer = PatternBuffer())
+            {
+                buffer.Write(pointer => buffer.Read(pointer, RangeBytes, RangeBytes + distance), RangeBytes);
+                SameBytes(AfterMove(before, RangeBytes + distance, RangeBytes), Contents(buffer), "Read(IntPtr)");
+            }
+
+            // Write(IntPtr, int, long) from a pointer that many bytes from its destination, inside the same buffer
+            using (BufferReadWrite buffer = PatternBuffer())
+            {
+                buffer.Read(pointer => buffer.Write(pointer, RangeBytes, RangeBytes + distance), RangeBytes);
+                SameBytes(AfterMove(before, RangeBytes, RangeBytes + distance), Contents(buffer), "Write(IntPtr)");
+            }
+        }
+
+        #endregion
     }
 }
