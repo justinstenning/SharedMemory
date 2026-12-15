@@ -482,10 +482,12 @@ namespace SharedMemoryTests
 
             public int PartialRequests { get { return Statistics.PartialRequests; } }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             public bool HasPartialRequest(ulong msgId)
             {
                 return IncomingRequests.ContainsKey(msgId);
             }
+#pragma warning restore CS0618
         }
     }
 }

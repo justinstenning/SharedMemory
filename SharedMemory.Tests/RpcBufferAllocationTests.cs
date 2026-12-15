@@ -391,6 +391,7 @@ namespace SharedMemoryTests
             {
             }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             public int PendingRequests { get { return Requests.Count; } }
 
             public int PartialRequests { get { return IncomingRequests.Count; } }
@@ -411,6 +412,7 @@ namespace SharedMemoryTests
                 request.Data = data;
                 return true;
             }
+#pragma warning restore CS0618
         }
     }
 }

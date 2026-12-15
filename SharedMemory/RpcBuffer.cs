@@ -268,6 +268,8 @@ namespace SharedMemory
     /// <summary>
     /// Represents a request to be sent on the channel
     /// </summary>
+    [Obsolete("RpcBuffer's own record of a message. Use RpcStatistics.PendingRequests and RpcBufferOptions.MessageSent. It will be removed in 3.0.")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public class RpcRequest
     {
         internal RpcRequest() : this(true) { }
@@ -864,15 +866,21 @@ namespace SharedMemory
         /// <summary>
         /// Outgoing requests waiting for responses
         /// </summary>
+        [Obsolete("Use Statistics.PendingRequests. It will be removed in 3.0.")]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected ConcurrentDictionary<ulong, RpcRequest> Requests { get; } = new ConcurrentDictionary<ulong, RpcRequest>();
         /// <summary>
         /// Incoming requests waiting for more packets
         /// </summary>
+        [Obsolete("Use Statistics.PartialRequests. It will be removed in 3.0.")]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected ConcurrentDictionary<ulong, RpcRequest> IncomingRequests { get; } = new ConcurrentDictionary<ulong, RpcRequest>();
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // For Statistics. A message cut off by Dispose stays in its table, and none of its packets can come any more
         internal int PendingRequestCount { get { return Requests.Count; } }
         internal int PartialRequestCount { get { return Disposed ? 0 : IncomingRequests.Count; } }
+#pragma warning restore CS0618
 
         Action<ulong, byte[]> RemoteCallHandler = null;
         Func<ulong, byte[], Task> AsyncRemoteCallHandler = null;
@@ -921,10 +929,12 @@ namespace SharedMemory
         readonly Queue<ulong> cancelsToSend;
         bool sendingCancels;
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, the method that runs
         // them, and whether it is under way. The queue and the method are null with concurrent dispatch. The queue is its own
         // lock: the read thread adds to it, the pump takes from it, and Dispose empties it
         readonly Queue<RpcRequest> handlerQueue;
+#pragma warning restore CS0618
         readonly Func<Task> pumpHandlers;
         bool handlerPumpRunning;
         internal int queuedRequests; // the queue's length, for a reader that does not take the lock
@@ -1468,7 +1478,9 @@ namespace SharedMemory
             this.messageSent = messageSent;
             if (dispatch == RpcDispatch.Ordered)
             {
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
                 handlerQueue = new Queue<RpcRequest>();
+#pragma warning restore CS0618
                 pumpHandlers = PumpHandlers;
             }
             if (handlerTakesToken)
@@ -1486,10 +1498,14 @@ namespace SharedMemory
             // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
             // method, but not a subclass's methods for reflection to find by name.
             sendMessageOverridden = GetType() != typeof(RpcBuffer)
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
                 && new Func<MessageType, RpcRequest, byte[], ulong, int, CancellationToken, Task<RpcResponse>>(SendMessage).Method.DeclaringType != typeof(RpcBuffer);
+#pragma warning restore CS0618
 #else
             sendMessageOverridden = GetType().GetMethod(nameof(SendMessage), BindingFlags.Instance | BindingFlags.NonPublic, null,
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
                 new[] { typeof(MessageType), typeof(RpcRequest), typeof(byte[]), typeof(ulong), typeof(int), typeof(CancellationToken) }, null)
+#pragma warning restore CS0618
                 .DeclaringType != typeof(RpcBuffer);
 #endif
 
@@ -1616,17 +1632,21 @@ namespace SharedMemory
         /// Constructs a new request message, giving it a new unique MsgId
         /// </summary>
         /// <returns></returns>
+        [Obsolete("Send with RemoteRequest, RemoteRequestAsync or Post. It will be removed in 3.0.")]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected RpcRequest CreateMessageRequest()
         {
             return CreateMessageRequest(true);
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         RpcRequest CreateMessageRequest(bool continuesOnThreadPool)
         {
             RpcRequest request = new RpcRequest(continuesOnThreadPool);
             request.MsgId = NextMessageId();
             return request;
         }
+#pragma warning restore CS0618
 
         // The ids of messages that no reply is wanted for have the top bit set, and all others have it clear. A reply that names
         // an id with it set, and matches no request, is told by that alone from a late response to a request. The bit means
@@ -1693,7 +1713,9 @@ namespace SharedMemory
         {
             ThrowIfDisposedOrShutdown();
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
             var request = CreateMessageRequest();
+#pragma warning restore CS0618
             return SendMessage(request, args, timeoutMs, cancellationToken);
         }
 
@@ -1730,10 +1752,12 @@ namespace SharedMemory
             return WriteMessage(MessageType.RpcRequest, 0, RpcPacketHeader.NoReply, NextMessageId(noReply: true), args, 0, timeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok;
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         async Task<RpcResponse> SendMessage(RpcRequest request, byte[] payload, int timeout = defaultTimeoutMs, CancellationToken cancellationToken = default)
         {
             return await SendMessage(MessageType.RpcRequest, request, payload, timeout: timeout, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// Sends a message to the remote endpoint
@@ -1747,6 +1771,8 @@ namespace SharedMemory
         /// <returns></returns>
         /// <exception cref="ObjectDisposedException">Thrown if this object has been disposed</exception>
         /// <exception cref="InvalidOperationException">Thrown if the underlying buffers have been closed by the channel owner</exception>
+        [Obsolete("To see each message sent, set RpcBufferOptions.MessageSent. It will be removed in 3.0.")]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = defaultTimeoutMs, CancellationToken cancellationToken = default)
         {
             ThrowIfDisposedOrShutdown();
@@ -1805,6 +1831,7 @@ namespace SharedMemory
         // Completes a request whose response did not come; only WaitForResponse uses it
         static readonly RpcResponse NoResponse = new RpcResponse(false, null);
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // Waits for the response, up to the request's remaining time or until the caller cancels. The timer and the
         // cancellation complete the request with NoResponse, so the caller waits on one task
         async Task<RpcResponse> WaitForResponse(RpcRequest request, int timeout, bool waitsForResponse, CancellationToken cancellationToken)
@@ -1874,6 +1901,7 @@ namespace SharedMemory
 
             return response;
         }
+#pragma warning restore CS0618
 
         // Tells the other end that the caller of a request has stopped waiting for it. Called only once that is so, as the other end
         // sends no reply after it. The timer or the token's canceller may be running this, so it only queues the cancel: a
@@ -2137,6 +2165,7 @@ namespace SharedMemory
             return timeout < 0 ? timeout : (int)Math.Max(0, timeout - (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency);
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // Completes a request, from the read thread or Dispose, unless its timeout or cancellation came first. Code
         // awaiting the response runs on the thread pool: ResponseReady runs its continuations asynchronously, and on
         // .NET Framework 4.5, which cannot, the completion itself moves to the pool. A request from a blocking
@@ -2164,9 +2193,11 @@ namespace SharedMemory
         }
 
         private RpcRequest partialRequest; // the incoming request still missing packets, used by the read thread only
+#pragma warning restore CS0618
 
         void ReadThread()
         {
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
             try
             {
                 // Work with Local Variable to prevent NPE after dispose  
@@ -2390,6 +2421,7 @@ namespace SharedMemory
                     }
                 }
             }
+#pragma warning restore CS0618
             finally
             {
                 // Dispose closes the buffers once the read thread has stopped
@@ -2397,6 +2429,7 @@ namespace SharedMemory
             }
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // Runs a complete request's handler on the thread pool, since it can take some time. A method of its own, so that
         // reading a packet makes no closure for it
         void StartHandling(RpcRequest request)
@@ -2469,6 +2502,7 @@ namespace SharedMemory
                 }
             }
         }
+#pragma warning restore CS0618
 
         // A cancel has arrived for a request. Unless its handler takes a token and has not finished, there is nothing to do
         void CancelRequest(ulong msgId)
@@ -2514,6 +2548,7 @@ namespace SharedMemory
 #endif
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         // Ordered dispatch: adds a complete request to the queue, and starts the pump if it is not running. The read thread
         // calls it and never waits here: the pump holds the lock only to take a request
         void EnqueueHandling(RpcRequest request)
@@ -2536,12 +2571,14 @@ namespace SharedMemory
                 Task.Run(pumpHandlers);
             }
         }
+#pragma warning restore CS0618
 
         // Ordered dispatch: runs the queued requests one at a time on the thread pool, each handler and its reply before the
         // next, until the queue is empty. Whatever one request does, a handler that throws or a reply that cannot be sent, ends
         // that request only
         async Task PumpHandlers()
         {
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
             while (true)
             {
                 RpcRequest request;
@@ -2579,6 +2616,7 @@ namespace SharedMemory
                     return;
                 }
             }
+#pragma warning restore CS0618
         }
 
         // Answers a message this version does not understand: an error flagged NotUnderstood, with no payload. It goes from the
@@ -2593,6 +2631,7 @@ namespace SharedMemory
         // Drops the message of a packet that could not be handled, and fails the request that a dropped response answers
         void DropMessage(RpcPacketHeader header)
         {
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
             if (partialRequest != null)
             {
                 IncomingRequests.TryRemove(partialRequest.MsgId, out RpcRequest abandoned);
@@ -2611,8 +2650,10 @@ namespace SharedMemory
             {
                 IncomingRequests.TryRemove(header.MsgId, out dropped);
             }
+#pragma warning restore CS0618
         }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
         async Task ProcessCallHandler(RpcRequest request, CancellationToken cancellationToken = default)
         {
             var cancellation = request.Cancellation;
@@ -2712,6 +2753,7 @@ namespace SharedMemory
         {
             return !request.NoReply && (cancellation == null || !cancellation.CallerGone);
         }
+#pragma warning restore CS0618
 
         // Answers a request whose handler threw with an error that carries the exception's text, flagged ErrorDetail. It is
         // written directly, as the not-understood reply is, and not through SendMessage, which cannot carry the flag: an
@@ -2867,6 +2909,7 @@ namespace SharedMemory
                 }
             }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete for callers, and still RpcBuffer's own
             // Requests still waiting for a response get none now
             foreach (var pending in Requests)
             {
@@ -2875,6 +2918,7 @@ namespace SharedMemory
                     CompleteRequest(failed, new RpcResponse(RpcResponseStatus.Closed, null), false);
                 }
             }
+#pragma warning restore CS0618
 
             // The read thread stops at its next wait for a packet, and a send at its next wait for room. Neither runs
             // user code, so this seldom takes long; if it does, the buffers close once both have let go

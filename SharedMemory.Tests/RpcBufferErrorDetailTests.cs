@@ -778,6 +778,7 @@ namespace SharedMemoryTests
 
             public int Errors { get { return Volatile.Read(ref errors); } }
 
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
                 if (msgType == MessageType.ErrorInRpc)
@@ -786,6 +787,7 @@ namespace SharedMemoryTests
                 }
                 return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
             }
+#pragma warning restore CS0618, CS0672
         }
 
         /// <summary>
@@ -800,6 +802,7 @@ namespace SharedMemoryTests
 
             public List<string> Replies { get; } = new List<string>();
 
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
                 var sent = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
@@ -812,6 +815,7 @@ namespace SharedMemoryTests
                 }
                 return sent;
             }
+#pragma warning restore CS0618, CS0672
         }
     }
 }

@@ -350,6 +350,7 @@ namespace SharedMemoryTests
                 get { return $"RpcRequest {Volatile.Read(ref requests)}, RpcResponse {Volatile.Read(ref responses)}, ErrorInRpc {Volatile.Read(ref errors)}"; }
             }
 
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
                 switch (msgType)
@@ -366,6 +367,7 @@ namespace SharedMemoryTests
                 }
                 return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
             }
+#pragma warning restore CS0618, CS0672
         }
     }
 }
