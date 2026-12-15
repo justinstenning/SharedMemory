@@ -3406,26 +3406,11 @@ namespace SharedMemory
 #endif
 
         /// <summary>
-        /// Reads each node of a batch through <see cref="this[int]"/>, which a subclass may override, while the batch is still
-        /// live: an indexer that throws then leaves the batch for the caller to finish.
-        /// </summary>
-        private void CheckBatchNodes(int first, int count)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                Node* node = this[After(first, i)];
-            }
-        }
-
-        /// <summary>
         /// Posts a write batch's nodes, each with the length it was given, and releases the batch's lease.
         /// </summary>
         /// <exception cref="InvalidOperationException">The batch is finished.</exception>
         internal void CommitBatch(int first, int count, int stamp)
         {
-            if (!ClaimIsLive(first, stamp))
-                throw ClaimFinished();
-            CheckBatchNodes(first, count);
             if (!EndClaim(first, stamp))
                 throw ClaimFinished();
             PostNodesAndExit(first, count, false);
@@ -3436,9 +3421,6 @@ namespace SharedMemory
         /// </summary>
         internal void AbortBatch(int first, int count, int stamp)
         {
-            if (!ClaimIsLive(first, stamp))
-                return;
-            CheckBatchNodes(first, count);
             if (EndClaim(first, stamp))
                 PostNodesAndExit(first, count, true);
         }
@@ -3448,9 +3430,6 @@ namespace SharedMemory
         /// </summary>
         internal void ReleaseBatch(int first, int count, int stamp)
         {
-            if (!ClaimIsLive(first, stamp))
-                return;
-            CheckBatchNodes(first, count);
             if (EndClaim(first, stamp))
                 ReturnNodesAndExit(first, count);
         }
