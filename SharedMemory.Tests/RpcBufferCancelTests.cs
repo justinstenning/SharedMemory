@@ -214,6 +214,76 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void Dispose_ForgetsTheRequestsItDrops()
+        {
+            // Two requests wait behind a handler that outlasts Dispose
+            var release = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) => release.Wait(10000)), Options(RpcDispatch.Ordered)));
+            var opener = Own(new RpcBuffer(name));
+            for (int i = 0; i < 3; i++)
+            {
+                opener.Post(new byte[] { 1 });
+            }
+            var queued = WaitUntil(() => Volatile.Read(ref owner.queuedRequests) == 2 && owner.CancellableHandlers == 3, 5000);
+
+            owner.Dispose();
+            var left = owner.CancellableHandlers;
+            release.Set();
+
+            Assert.AreEqual("queued True; left 0", $"queued {queued}; left {left}");
+        }
+
+        [TestMethod]
+        public void RequestsWithOneId_ShareACancel()
+        {
+            // As a subclass sends them that passes one request to base.SendMessage twice
+            int started = 0, cancelled = 0;
+            var owner = Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) =>
+            {
+                Interlocked.Increment(ref started);
+                if (token.WaitHandle.WaitOne(10000))
+                {
+                    Interlocked.Increment(ref cancelled);
+                }
+            }), Options()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            var both = WaitUntil(() => Volatile.Read(ref started) == 2, 5000);
+            WritePacket(toOwner, CancelPacket(6, 5));
+            var ended = WaitUntil(() => Volatile.Read(ref cancelled) == 2 && owner.CancellableHandlers == 0, 3000);
+
+            Assert.AreEqual("both started True, both cancelled True; packets written 0", $"both started {both}, both cancelled {ended}; packets written {CountPackets(fromOwner)}");
+        }
+
+        [TestMethod]
+        public void RequestsWithOneId_EachHaveAToken()
+        {
+            // The first has finished by the time the second's handler starts
+            var tokens = new List<bool>();
+            var gate = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) =>
+            {
+                gate.Wait(10000);
+                lock (tokens)
+                {
+                    tokens.Add(token.CanBeCanceled);
+                }
+            }), Options(RpcDispatch.Ordered)));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            var queued = WaitUntil(() => Volatile.Read(ref owner.queuedRequests) == 1, 5000);
+            gate.Set();
+            WaitUntil(() => owner.Statistics.ResponsesSent == 2 && owner.CancellableHandlers == 0, 5000);
+
+            Assert.AreEqual("queued True; tokens that can be cancelled True, True; left 0", $"queued {queued}; tokens that can be cancelled {string.Join(", ", tokens)}; left {owner.CancellableHandlers}");
+        }
+
+        [TestMethod]
         public void RemoteCancel_DefaultsToFalse()
         {
             Assert.IsFalse(new RpcBufferOptions().RemoteCancel);

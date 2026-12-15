@@ -322,6 +322,10 @@ namespace SharedMemory
         /// </summary>
         internal bool NoReply { get; set; }
         /// <summary>
+        /// The token source of this incoming request's handler, if the handler takes a token
+        /// </summary>
+        internal RpcBuffer.HandlerCancellation Cancellation { get; set; }
+        /// <summary>
         /// Whether code awaiting the response must run on the thread pool, rather than on the read thread that completes it
         /// </summary>
         internal bool ContinuesOnThreadPool { get; }
@@ -850,14 +854,32 @@ namespace SharedMemory
         Func<ulong, byte[], CancellationToken, byte[]> cancellableHandlerWithResult = null;
         Func<ulong, byte[], CancellationToken, Task<byte[]>> asyncCancellableHandlerWithResult = null;
 
-        // The token source of each request that is being handled or is queued for its handler, by the request's id. Null unless
-        // the handler takes a token, so that other handlers cost no source. A source is not disposed: a handler may keep its
-        // token, and one that has no timer holds nothing that needs it
-        readonly ConcurrentDictionary<ulong, HandlerCancellation> handlerCancellations;
-        internal int? CancellableHandlers { get { return handlerCancellations?.Count; } } // for the tests
-
-        sealed class HandlerCancellation : CancellationTokenSource
+        // The token source of each request that is being handled or is queued for its handler, by the request's id, which is what
+        // a cancel names. It is its own lock, empty once this instance is disposed, and null unless the handler takes a token, so
+        // that other handlers cost no source. A source is not disposed: a handler may keep its token, and the one thing that a
+        // source with no timer can hold, the event behind a WaitHandle that the handler asked for, has a finaliser
+        readonly Dictionary<ulong, HandlerCancellation> handlerCancellations;
+        internal int? CancellableHandlers // for the tests
         {
+            get
+            {
+                if (handlerCancellations == null)
+                {
+                    return null;
+                }
+                lock (handlerCancellations)
+                {
+                    return handlerCancellations.Count;
+                }
+            }
+        }
+
+        internal sealed class HandlerCancellation : CancellationTokenSource
+        {
+            // How many unfinished requests it is for: more than one only if the sender used an id again, as a subclass that sends
+            // a request twice does. They share it, since a cancel for the id is for them all. Used under the table's lock
+            public int Requests;
+
             // Whether the request's caller has stopped waiting, so that it needs no handler and no reply. The read thread sets
             // it, before the thread pool cancels the token
             public volatile bool CallerGone;
@@ -1418,7 +1440,7 @@ namespace SharedMemory
             }
             if (handlerTakesToken)
             {
-                handlerCancellations = new ConcurrentDictionary<ulong, HandlerCancellation>();
+                handlerCancellations = new Dictionary<ulong, HandlerCancellation>();
             }
             if (remoteCancel)
             {
@@ -2324,7 +2346,7 @@ namespace SharedMemory
         {
             if (handlerCancellations != null)
             {
-                AddHandlerCancellation(request.MsgId);
+                AddHandlerCancellation(request);
             }
 
             if (handlerQueue != null)
@@ -2352,27 +2374,63 @@ namespace SharedMemory
             });
         }
 
-        // Makes the token source of a complete request, before its handler can start
-        void AddHandlerCancellation(ulong msgId)
+        // Gives a complete request its token source, before its handler can start
+        void AddHandlerCancellation(RpcRequest request)
         {
-            var cancellation = new HandlerCancellation();
-            handlerCancellations[msgId] = cancellation;
-            if (Disposed)
+            HandlerCancellation cancellation;
+            bool disposed;
+            lock (handlerCancellations)
             {
-                // Dispose may have gone through the table already
+                // Dispose sets the flag and then empties the table, so a source added before that is cancelled there
+                disposed = Disposed;
+                if (!handlerCancellations.TryGetValue(request.MsgId, out cancellation))
+                {
+                    cancellation = new HandlerCancellation();
+                    if (!disposed)
+                    {
+                        handlerCancellations.Add(request.MsgId, cancellation);
+                    }
+                }
+                cancellation.Requests++;
+            }
+            request.Cancellation = cancellation;
+
+            if (disposed)
+            {
                 CancelHandler(cancellation);
+            }
+        }
+
+        // A request has been handled, or skipped: its id is forgotten, unless another request that has it is unfinished
+        void RemoveHandlerCancellation(RpcRequest request)
+        {
+            lock (handlerCancellations)
+            {
+                if (--request.Cancellation.Requests == 0)
+                {
+                    handlerCancellations.Remove(request.MsgId);
+                }
             }
         }
 
         // A cancel has arrived for a request. Unless its handler takes a token and has not finished, there is nothing to do
         void CancelRequest(ulong msgId)
         {
-            HandlerCancellation cancellation = null;
-            if (handlerCancellations != null && handlerCancellations.TryGetValue(msgId, out cancellation))
+            if (handlerCancellations == null)
             {
-                cancellation.CallerGone = true;
-                CancelHandler(cancellation);
+                return;
             }
+
+            HandlerCancellation cancellation;
+            lock (handlerCancellations)
+            {
+                if (!handlerCancellations.TryGetValue(msgId, out cancellation))
+                {
+                    return;
+                }
+            }
+            cancellation.CallerGone = true;
+            CancelHandler(cancellation);
         }
 
         // Cancels a handler's token, on the thread pool: what waits on the token, the rest of the handler included, can run
@@ -2499,8 +2557,7 @@ namespace SharedMemory
 
         async Task ProcessCallHandler(RpcRequest request, CancellationToken cancellationToken = default)
         {
-            HandlerCancellation cancellation = null;
-            handlerCancellations?.TryGetValue(request.MsgId, out cancellation);
+            var cancellation = request.Cancellation;
             var handlerToken = cancellation?.Token ?? CancellationToken.None;
             try
             {
@@ -2585,7 +2642,10 @@ namespace SharedMemory
             }
             finally
             {
-                handlerCancellations?.TryRemove(request.MsgId, out cancellation);
+                if (cancellation != null)
+                {
+                    RemoveHandlerCancellation(request);
+                }
             }
         }
 
@@ -2739,9 +2799,16 @@ namespace SharedMemory
             // The handlers still running that take a token are told
             if (handlerCancellations != null)
             {
-                foreach (var handling in handlerCancellations)
+                HandlerCancellation[] handling;
+                lock (handlerCancellations)
                 {
-                    CancelHandler(handling.Value);
+                    handling = new HandlerCancellation[handlerCancellations.Count];
+                    handlerCancellations.Values.CopyTo(handling, 0);
+                    handlerCancellations.Clear();
+                }
+                foreach (var cancellation in handling)
+                {
+                    CancelHandler(cancellation);
                 }
             }
 
