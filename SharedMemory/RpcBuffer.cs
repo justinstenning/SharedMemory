@@ -189,6 +189,10 @@ namespace SharedMemory
         /// An error message
         /// </summary>
         ErrorInRpc = 3,
+        /// <summary>
+        /// Tells the other end that the caller of a request has stopped waiting for it (<see cref="RpcBufferOptions.RemoteCancel"/>)
+        /// </summary>
+        Cancel = 4,
     }
 
     /// <summary>
@@ -256,7 +260,7 @@ namespace SharedMemory
         [FieldOffset(2)] public ushort Flags; // bits a reader must understand
         [FieldOffset(4)] public int PayloadSize; // the whole message's payload, the same in each of its packets
         [FieldOffset(8)] public ulong MsgId;
-        [FieldOffset(16)] public ulong ResponseId; // on a response or an error, the MsgId of the request it answers
+        [FieldOffset(16)] public ulong ResponseId; // the MsgId of the request that a response or an error answers, or a cancel is for
         [FieldOffset(24)] public int PayloadOffset; // where this packet's bytes go in the message's payload
         [FieldOffset(28)] public int PacketLength; // this packet's payload bytes: the ring does not tell its reader how much was written
     }
@@ -471,6 +475,11 @@ namespace SharedMemory
         public ulong PostsReceived { get { return (ulong)Interlocked.Read(ref postsReceived); } }
 
         /// <summary>
+        /// The number of cancels received: calls of the other end's that stopped waiting (<see cref="RpcBufferOptions.RemoteCancel"/>)
+        /// </summary>
+        public ulong CancelsReceived { get { return (ulong)Interlocked.Read(ref cancelsReceived); } }
+
+        /// <summary>
         /// The number of bytes written to channel (excluding protocol overhead)
         /// </summary>
         public ulong BytesWritten { get { return (ulong)Interlocked.Read(ref bytesWritten); } }
@@ -503,8 +512,9 @@ namespace SharedMemory
         public ulong LastDiscardedResponseId { get { return unchecked((ulong)Interlocked.Read(ref lastDiscardedResponseId)); } }
 
         /// <summary>
-        /// The number of replies received to messages that need none, those sent by <see cref="RpcBuffer.Post"/>. An other end
-        /// running SharedMemory 2.4.0 sends one for each. They are dropped, and not counted in <see cref="DiscardedResponses"/>.
+        /// The number of replies received to messages that need none: those sent by <see cref="RpcBuffer.Post"/>, and cancels. An
+        /// other end running SharedMemory 2.4.0 sends one for each. They are dropped, and not counted in
+        /// <see cref="DiscardedResponses"/>.
         /// </summary>
         public ulong IgnoredReplies { get { return (ulong)Interlocked.Read(ref ignoredReplies); } }
 
@@ -534,6 +544,11 @@ namespace SharedMemory
         public ulong PostsSent { get { return (ulong)Interlocked.Read(ref postsSent); } }
 
         /// <summary>
+        /// The number of cancels sent: calls of this end's that stopped waiting, when <see cref="RpcBufferOptions.RemoteCancel"/> is set
+        /// </summary>
+        public ulong CancelsSent { get { return (ulong)Interlocked.Read(ref cancelsSent); } }
+
+        /// <summary>
         /// Number of timeouts
         /// </summary>
         public ulong Timeouts { get { return (ulong)Interlocked.Read(ref timeouts); } }
@@ -558,7 +573,7 @@ namespace SharedMemory
         long bytesRead, packetsRead, requestsReceived, responsesReceived, errorsReceived;
         long bytesWritten, packetsWritten, discardedResponses, lastDiscardedResponseId;
         long requestsSent, responsesSent, errorsSent, timeouts, lastTimeout;
-        long postsSent, postsReceived, ignoredReplies;
+        long postsSent, postsReceived, cancelsSent, cancelsReceived, ignoredReplies;
         long maxWaitWriteTicks = -1, maxWaitReadTicks = -1;
 
         // The wait timings keep only differences, so they read UtcNow, which skips Now's time zone lookup
@@ -624,6 +639,9 @@ namespace SharedMemory
                 case MessageType.ErrorInRpc:
                     Interlocked.Increment(ref errorsReceived);
                     break;
+                case MessageType.Cancel:
+                    Interlocked.Increment(ref cancelsReceived);
+                    break;
             }
         }
 
@@ -640,6 +658,9 @@ namespace SharedMemory
                     break;
                 case MessageType.ErrorInRpc:
                     Interlocked.Increment(ref errorsSent);
+                    break;
+                case MessageType.Cancel:
+                    Interlocked.Increment(ref cancelsSent);
                     break;
             }
         }
@@ -700,6 +721,8 @@ namespace SharedMemory
             Interlocked.Exchange(ref lastDiscardedResponseId, 0);
             Interlocked.Exchange(ref postsSent, 0);
             Interlocked.Exchange(ref postsReceived, 0);
+            Interlocked.Exchange(ref cancelsSent, 0);
+            Interlocked.Exchange(ref cancelsReceived, 0);
             Interlocked.Exchange(ref ignoredReplies, 0);
         }
     }
@@ -830,8 +853,20 @@ namespace SharedMemory
         // The token source of each request that is being handled or is queued for its handler, by the request's id. Null unless
         // the handler takes a token, so that other handlers cost no source. A source is not disposed: a handler may keep its
         // token, and one that has no timer holds nothing that needs it
-        readonly ConcurrentDictionary<ulong, CancellationTokenSource> handlerCancellations;
+        readonly ConcurrentDictionary<ulong, HandlerCancellation> handlerCancellations;
         internal int? CancellableHandlers { get { return handlerCancellations?.Count; } } // for the tests
+
+        sealed class HandlerCancellation : CancellationTokenSource
+        {
+            // Whether the request's caller has stopped waiting, so that it needs no handler and no reply. The read thread sets
+            // it, before the thread pool cancels the token
+            public volatile bool CallerGone;
+        }
+
+        // The ids of this end's requests whose callers have stopped waiting and whose cancels are still to be sent, in order, and
+        // whether a thread-pool thread is sending them. The queue is its own lock, and null unless RemoteCancel is set
+        readonly Queue<ulong> cancelsToSend;
+        bool sendingCancels;
 
         // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, the method that runs
         // them, and whether it is under way. The queue and the method are null with concurrent dispatch. The queue is its own
@@ -949,7 +984,7 @@ namespace SharedMemory
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
@@ -983,7 +1018,7 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
@@ -1017,7 +1052,7 @@ namespace SharedMemory
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
@@ -1051,7 +1086,7 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
@@ -1085,10 +1120,12 @@ namespace SharedMemory
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
-        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
-        /// finishes.</para>
+        /// <remarks><para>The handler's token is cancelled when its caller at the other end stops waiting, if that end sets
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, and when this instance is disposed. It is cancelled on a thread-pool thread, and
+        /// not when the handler finishes. Once the caller has stopped waiting, whatever the handler returns or throws is dropped, and
+        /// a handler that has not started is not run.</para>
         /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -1121,10 +1158,12 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
-        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
-        /// finishes.</para>
+        /// <remarks><para>The handler's token is cancelled when its caller at the other end stops waiting, if that end sets
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, and when this instance is disposed. It is cancelled on a thread-pool thread, and
+        /// not when the handler finishes. Once the caller has stopped waiting, whatever the handler returns or throws is dropped, and
+        /// a handler that has not started is not run.</para>
         /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -1157,10 +1196,12 @@ namespace SharedMemory
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
-        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
-        /// finishes.</para>
+        /// <remarks><para>The handler's token is cancelled when its caller at the other end stops waiting, if that end sets
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, and when this instance is disposed. It is cancelled on a thread-pool thread, and
+        /// not when the handler finishes. Once the caller has stopped waiting, whatever the handler returns or throws is dropped, and
+        /// a handler that has not started is not run.</para>
         /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -1193,10 +1234,12 @@ namespace SharedMemory
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
-        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
-        /// finishes.</para>
+        /// <remarks><para>The handler's token is cancelled when its caller at the other end stops waiting, if that end sets
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, and when this instance is disposed. It is cancelled on a thread-pool thread, and
+        /// not when the handler finishes. Once the caller has stopped waiting, whatever the handler returns or throws is dropped, and
+        /// a handler that has not started is not run.</para>
         /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -1228,7 +1271,7 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
         /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
-        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// tells the other end when its handler throws or its own calls stop waiting. Read once, and checked before anything is made, but for
         /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
@@ -1259,7 +1302,7 @@ namespace SharedMemory
         /// thread that reads requests starts.
         /// </summary>
         private RpcBuffer(string name, RpcBufferOptions options, bool handlerTakesToken) :
-            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options), handlerTakesToken)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options), handlerTakesToken, options.RemoteCancel)
         {
         }
 
@@ -1330,7 +1373,7 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None, handlerTakesToken: false)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None, handlerTakesToken: false, remoteCancel: false)
         {
         }
 
@@ -1339,9 +1382,10 @@ namespace SharedMemory
         /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's. <paramref name="dispatch"/>
         /// is <see cref="RpcBufferOptions.Dispatch"/> and <paramref name="errorDetail"/> <see cref="RpcBufferOptions.ErrorDetail"/>,
         /// or <see cref="RpcDispatch.Concurrent"/> and <see cref="RpcErrorDetail.None"/> for today's.
-        /// <paramref name="handlerTakesToken"/> is whether the handler takes a cancellation token.
+        /// <paramref name="handlerTakesToken"/> is whether the handler takes a cancellation token, and <paramref name="remoteCancel"/>
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, or false for today's.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail, bool handlerTakesToken)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail, bool handlerTakesToken, bool remoteCancel)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1374,7 +1418,11 @@ namespace SharedMemory
             }
             if (handlerTakesToken)
             {
-                handlerCancellations = new ConcurrentDictionary<ulong, CancellationTokenSource>();
+                handlerCancellations = new ConcurrentDictionary<ulong, HandlerCancellation>();
+            }
+            if (remoteCancel)
+            {
+                cancelsToSend = new Queue<ulong>();
             }
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
@@ -1766,6 +1814,10 @@ namespace SharedMemory
                 {
                     return new RpcResponse(RpcResponseStatus.NotAwaited, null);
                 }
+                if (cancelsToSend != null)
+                {
+                    StartCancel(request.MsgId);
+                }
                 if (cancellationToken.IsCancellationRequested)
                 {
                     return new RpcResponse(RpcResponseStatus.Cancelled, null);
@@ -1775,6 +1827,66 @@ namespace SharedMemory
             }
 
             return response;
+        }
+
+        // Tells the other end that the caller of a request has stopped waiting for it. Called only once that is so, as the other end
+        // sends no reply after it. The timer or the token's canceller may be running this, so it only queues the cancel: a
+        // thread-pool thread waits for the send lock and for room
+        void StartCancel(ulong requestId)
+        {
+            lock (cancelsToSend)
+            {
+                cancelsToSend.Enqueue(requestId);
+                if (sendingCancels)
+                {
+                    return;
+                }
+                sendingCancels = true;
+            }
+
+            Task.Run(() => SendCancels());
+        }
+
+        // Sends the queued cancels, one after another, until there are none. One that finds no room within about 1 s is dropped,
+        // and so are those queued behind it, which would each wait as long in turn and hold up this end's other sends
+        // meanwhile: without its cancel a handler only runs on
+        void SendCancels()
+        {
+            while (true)
+            {
+                ulong requestId;
+                lock (cancelsToSend)
+                {
+                    if (cancelsToSend.Count == 0)
+                    {
+                        sendingCancels = false;
+                        return;
+                    }
+                    requestId = cancelsToSend.Dequeue();
+                }
+
+                var sent = RpcResponseStatus.Failed;
+                try
+                {
+                    sent = WriteMessage(MessageType.Cancel, 0, 0, NextMessageId(noReply: true), null, requestId, defaultTimeoutMs, Stopwatch.GetTimestamp());
+                }
+                catch (Exception)
+                {
+                    // The ring could not be written: no cancel can be sent, and none is waited for
+                }
+
+                if (sent == RpcResponseStatus.Ok)
+                {
+                    Statistics.MessageSent(MessageType.Cancel, 0);
+                }
+                else
+                {
+                    lock (cancelsToSend)
+                    {
+                        cancelsToSend.Clear();
+                    }
+                }
+            }
         }
 
         // Writes a message's packets. Returns Ok once the whole message is in the channel; TimedOut if the send lock or room
@@ -1789,7 +1901,7 @@ namespace SharedMemory
                 return RpcResponseStatus.Closed;
             }
 
-            // A request waits for the send lock and for room up to the caller's timeout. A reply, or a request
+            // A request waits for the send lock and for room up to the caller's timeout. A reply, a cancel, or a request
             // that does not wait for its response (a timeout of 0), waits for room up to 1 s a packet. A request that wants no
             // reply has nothing to wait for but these, so its timeout of 0 does not wait at all
             var waitsForCaller = msgType == MessageType.RpcRequest && (timeout > 0 || timeout == Timeout.Infinite || (hints & RpcPacketHeader.NoReply) != 0);
@@ -2008,7 +2120,19 @@ namespace SharedMemory
                         partialRequest = null;
                     }
 
-                    // A message this version does not understand, of a type it does not know or a request with a flag, runs no
+                    // A cancel names a request whose caller has stopped waiting. It is never answered, whatever it names
+                    if (header.MsgType == MessageType.Cancel && header.Flags == 0)
+                    {
+                        if (header.PayloadOffset == 0)
+                        {
+                            Statistics.MessageReceived(MessageType.Cancel, 0);
+                            CancelRequest(header.ResponseId);
+                        }
+                        Statistics.ReadPacket(header.PacketLength);
+                        return header.HeaderLength + header.PacketLength;
+                    }
+
+                    // A message this version does not understand, of a type it does not know or a request or a cancel with a flag, runs no
                     // handler. Its first packet gets the not-understood reply; its other packets are skipped, as are all of one
                     // whose first packet was lost
                     var isReply = header.MsgType == MessageType.RpcResponse || header.MsgType == MessageType.ErrorInRpc;
@@ -2231,11 +2355,22 @@ namespace SharedMemory
         // Makes the token source of a complete request, before its handler can start
         void AddHandlerCancellation(ulong msgId)
         {
-            var cancellation = new CancellationTokenSource();
+            var cancellation = new HandlerCancellation();
             handlerCancellations[msgId] = cancellation;
             if (Disposed)
             {
                 // Dispose may have gone through the table already
+                CancelHandler(cancellation);
+            }
+        }
+
+        // A cancel has arrived for a request. Unless its handler takes a token and has not finished, there is nothing to do
+        void CancelRequest(ulong msgId)
+        {
+            HandlerCancellation cancellation = null;
+            if (handlerCancellations != null && handlerCancellations.TryGetValue(msgId, out cancellation))
+            {
+                cancellation.CallerGone = true;
                 CancelHandler(cancellation);
             }
         }
@@ -2364,11 +2499,17 @@ namespace SharedMemory
 
         async Task ProcessCallHandler(RpcRequest request, CancellationToken cancellationToken = default)
         {
-            CancellationTokenSource cancellation = null;
+            HandlerCancellation cancellation = null;
             handlerCancellations?.TryGetValue(request.MsgId, out cancellation);
             var handlerToken = cancellation?.Token ?? CancellationToken.None;
             try
             {
+                if (cancellation != null && cancellation.CallerGone)
+                {
+                    // Cancelled while it waited for its turn
+                    return;
+                }
+
                 byte[] result = null;
                 var handled = true;
                 Interlocked.Increment(ref runningHandlers);
@@ -2419,7 +2560,7 @@ namespace SharedMemory
                     Interlocked.Decrement(ref runningHandlers);
                 }
 
-                if (handled && !request.NoReply)
+                if (handled && WantsReply(request, cancellation))
                 {
                     await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), result, request.MsgId, cancellationToken: cancellationToken)
                         .ConfigureAwait(false);
@@ -2427,9 +2568,8 @@ namespace SharedMemory
             }
             catch (Exception ex)
             {
-                if (request.NoReply)
+                if (!WantsReply(request, cancellation))
                 {
-                    // Its sender waits for nothing, an error included
                     return;
                 }
 
@@ -2447,6 +2587,12 @@ namespace SharedMemory
             {
                 handlerCancellations?.TryRemove(request.MsgId, out cancellation);
             }
+        }
+
+        // Whether the sender of a request waits for its response or error: not if it was posted, nor once its cancel has arrived
+        static bool WantsReply(RpcRequest request, HandlerCancellation cancellation)
+        {
+            return !request.NoReply && (cancellation == null || !cancellation.CallerGone);
         }
 
         // Answers a request whose handler threw with an error that carries the exception's text, flagged ErrorDetail. It is

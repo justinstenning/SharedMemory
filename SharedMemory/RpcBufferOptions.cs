@@ -67,7 +67,7 @@ namespace SharedMemory
     /// <summary>
     /// Options for an <see cref="RpcBuffer"/> channel, passed to its constructors that take options: the sizes of the channel's two
     /// circular buffers, on Linux and macOS the folder of its files, how this end runs its handler, and what it tells the other
-    /// end when its handler throws.
+    /// end when its handler throws or its own calls stop waiting.
     /// </summary>
     /// <remarks>
     /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything, but for
@@ -75,8 +75,8 @@ namespace SharedMemory
     /// constructors. The defaults give what the constructors without options do.</para>
     /// <para>Only the channel's owner, the first instance on it, uses <see cref="BufferCapacity"/> and <see cref="BufferNodeCount"/>:
     /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>: on Linux and macOS they meet only when both
-    /// give the same folder, or both give none. <see cref="Dispatch"/> and <see cref="ErrorDetail"/> apply to the end that
-    /// sets them, owner or opener, and the two ends need not agree.</para>
+    /// give the same folder, or both give none. <see cref="Dispatch"/>, <see cref="ErrorDetail"/> and
+    /// <see cref="RemoteCancel"/> apply to the end that sets them, owner or opener, and the two ends need not agree.</para>
     /// </remarks>
     public class RpcBufferOptions
     {
@@ -148,5 +148,20 @@ namespace SharedMemory
         /// <see cref="ArgumentOutOfRangeException"/>.</para>
         /// </remarks>
         public RpcErrorDetail ErrorDetail { get; set; } = RpcErrorDetail.None;
+
+        /// <summary>
+        /// Whether this end tells the other end when a call it made is cancelled or times out, so that a handler there that takes a
+        /// <see cref="System.Threading.CancellationToken"/> can stop. The default is false.
+        /// </summary>
+        /// <remarks>
+        /// <para>The call itself returns as it does without this. The cancel follows it, as one more message, when the call's token
+        /// is cancelled or its timeout passes after its request was sent. A call with a timeout of 0 does not wait, and sends
+        /// none. A cancel that finds no room in the channel within about 1 s is dropped, with any queued behind it, and the
+        /// handlers they were for run on.</para>
+        /// <para>At the other end, a handler that takes no token runs on, and its response is discarded when it arrives. An other
+        /// end running SharedMemory 2.4.0 does not know the message: its handler runs on too, and this end drops the error it
+        /// answers with, and counts it in <see cref="RpcStatistics.IgnoredReplies"/>.</para>
+        /// </remarks>
+        public bool RemoteCancel { get; set; }
     }
 }

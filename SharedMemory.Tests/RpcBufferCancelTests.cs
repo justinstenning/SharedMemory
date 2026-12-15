@@ -34,7 +34,8 @@ using static SharedMemoryTests.RpcPackets;
 namespace SharedMemoryTests
 {
     /// <summary>
-    /// Handlers that take a cancellation token, and what cancels it.
+    /// Handlers that take a cancellation token, and what cancels it: Dispose, and the other end's calls that stop waiting when it
+    /// sets <see cref="RpcBufferOptions.RemoteCancel"/>.
     /// Several tests stand in for the peer at the ring level: the owner of channel "x" reads "x_Owner_SharedMemory_MMF" and
     /// writes "x_Opener_SharedMemory_MMF".
     /// </summary>
@@ -42,6 +43,8 @@ namespace SharedMemoryTests
     public class RpcBufferCancelTests
     {
         static readonly string[] Shapes = { "action", "async action", "function", "async function" };
+
+        const ulong TopBit = 0x8000000000000000;
 
         string name;
         readonly List<IDisposable> owned = new List<IDisposable>();
@@ -210,6 +213,444 @@ namespace SharedMemoryTests
                 $"left {owner.CancellableHandlers}");
         }
 
+        [TestMethod]
+        public void RemoteCancel_DefaultsToFalse()
+        {
+            Assert.IsFalse(new RpcBufferOptions().RemoteCancel);
+        }
+
+        [TestMethod]
+        public void Cancel_IsSentWhenTheTokenIsCancelled()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var outcomes = new List<string>();
+            foreach (var blocking in new[] { false, true })
+            {
+                using (var cancel = new CancellationTokenSource())
+                {
+                    var pending = blocking
+                        ? Task.Run(() => owner.RemoteRequest(new byte[] { 1 }, 10000, cancel.Token))
+                        : owner.RemoteRequestAsync(new byte[] { 1 }, 10000, cancel.Token);
+                    var request = ReadPacketBytes(fromOwner, 3000);
+                    cancel.Cancel();
+                    var packet = ReadPacketBytes(fromOwner, 3000);
+                    outcomes.Add($"{pending.Result.Status}; {Hex(packet, request)}; its own id's top bit {(BitConverter.ToUInt64(packet, 8) & TopBit) != 0}, the request's {(BitConverter.ToUInt64(request, 8) & TopBit) != 0}");
+                }
+            }
+            WaitUntil(() => owner.Statistics.CancelsSent == 2, 2000);
+
+            var each = "Cancelled; 20 04 00 00 00 00 00 00 <MsgId> <the request's id> 00 00 00 00 00 00 00 00; its own id's top bit True, the request's False";
+            Assert.AreEqual(
+                $"{each}\n{each}\ncancels sent 2, requests sent 2, timeouts 0",
+                $"{string.Join("\n", outcomes)}\ncancels sent {owner.Statistics.CancelsSent}, requests sent {owner.Statistics.RequestsSent}, timeouts {owner.Statistics.Timeouts}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsSentWhenTheCallTimesOut()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var response = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 100);
+            var request = ReadPacketBytes(fromOwner, 3000);
+            var packet = ReadPacketBytes(fromOwner, 3000);
+            WaitUntil(() => owner.Statistics.CancelsSent == 1, 2000);
+
+            Assert.AreEqual(
+                "TimedOut; 20 04 00 00 00 00 00 00 <MsgId> <the request's id> 00 00 00 00 00 00 00 00; cancels sent 1, timeouts 1",
+                $"{response.Status}; {Hex(packet, request)}; cancels sent {owner.Statistics.CancelsSent}, timeouts {owner.Statistics.Timeouts}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsSent_ForATokenCancelledBeforeTheCall()
+        {
+            // The request is sent even so, and the call does not wait
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var response = owner.RemoteRequest(new byte[] { 1 }, 5000, new CancellationToken(true));
+            var request = ReadPacketBytes(fromOwner, 3000);
+            var packet = ReadPacketBytes(fromOwner, 3000);
+
+            Assert.AreEqual("Cancelled; 20 04 00 00 00 00 00 00 <MsgId> <the request's id> 00 00 00 00 00 00 00 00", $"{response.Status}; {Hex(packet, request)}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsNotSent_WhenOff()
+        {
+            var owner = Own(new RpcBuffer(name, Options()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var timedOut = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 100);
+            var cancelled = owner.RemoteRequest(new byte[] { 1 }, 5000, new CancellationToken(true));
+
+            Assert.AreEqual("TimedOut, Cancelled; packets read 2, cancels sent 0", $"{timedOut.Status}, {cancelled.Status}; packets read {CountPackets(fromOwner)}, cancels sent {owner.Statistics.CancelsSent}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsNotSent_WhenTimeoutIs0()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var first = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 0);
+            var second = owner.RemoteRequest(new byte[] { 1 }, 0, new CancellationToken(true));
+
+            Assert.AreEqual("NotAwaited, NotAwaited; packets read 2, cancels sent 0", $"{first.Status}, {second.Status}; packets read {CountPackets(fromOwner)}, cancels sent {owner.Statistics.CancelsSent}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsNotSent_WhenTheRequestWasNotWritten()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            int filled = Fill(fromOwner);
+
+            var response = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 200);
+
+            Assert.AreEqual($"TimedOut; packets read {filled}, cancels sent 0", $"{response.Status}; packets read {CountPackets(fromOwner)}, cancels sent {owner.Statistics.CancelsSent}");
+        }
+
+        [TestMethod]
+        public void Cancel_IsNotSent_WhenTheResponseCame()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var opener = Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((id, payload) => payload)));
+
+            using (var cancel = new CancellationTokenSource())
+            {
+                var response = owner.RemoteRequest(new byte[] { 1 }, 5000, cancel.Token);
+                cancel.Cancel();
+                Thread.Sleep(200);
+
+                Assert.AreEqual("Ok; cancels sent 0, received 0", $"{response.Status}; cancels sent {owner.Statistics.CancelsSent}, received {opener.Statistics.CancelsReceived}");
+            }
+        }
+
+        [TestMethod]
+        public void Cancel_WithNoRoom_IsDroppedWithThoseBehindIt()
+        {
+            const int count = 20;
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            using (var cancel = new CancellationTokenSource())
+            {
+                // Twenty requests are read and not answered, and then the ring is full
+                var calls = new List<Task<RpcResponse>>();
+                for (int i = 0; i < count; i++)
+                {
+                    calls.Add(owner.RemoteRequestAsync(new byte[] { 1 }, 60000, cancel.Token));
+                    ReadPacketBytes(fromOwner, 3000);
+                }
+                int filled = Fill(fromOwner);
+
+                var watch = Stopwatch.StartNew();
+                cancel.Cancel();
+                var returned = Task.WaitAll(calls.ToArray(), 5000);
+                var returnedMs = watch.ElapsedMilliseconds;
+
+                // The first cancel waits about 1 s for room. If the others waited in turn, each would count a timeout
+                var dropped = WaitUntil(() => owner.Statistics.Timeouts >= 1, 5000);
+                Thread.Sleep(1500);
+                var timeouts = owner.Statistics.Timeouts;
+                int read = CountPackets(fromOwner);
+
+                // With room again, the next cancel is sent
+                var next = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 100);
+                var sent = WaitUntil(() => owner.Statistics.CancelsSent == 1, 3000);
+
+                Assert.AreEqual(
+                    $"calls returned at once True, all Cancelled True; a cancel dropped True, waits for room 1, packets read {filled}; next call TimedOut, its cancel sent True",
+                    $"calls returned at once {returned && returnedMs < 900}, all Cancelled {calls.All(c => c.Result.Status == RpcResponseStatus.Cancelled)}; " +
+                    $"a cancel dropped {dropped}, waits for room {timeouts}, packets read {read}; next call {next.Status}, its cancel sent {sent}",
+                    $"returned after {returnedMs} ms");
+            }
+        }
+
+        [TestMethod]
+        public void Cancel_ReachesTheHandlersToken()
+        {
+            var outcomes = new List<string>();
+            var expected = new List<string>();
+            foreach (var shape in Shapes)
+            {
+                var channel = name + "-" + shape.Replace(' ', '-');
+                int started = 0, cancelled = 0;
+                var owner = Own(WithHandler(channel, shape, Options(), (id, payload, token) =>
+                {
+                    Interlocked.Increment(ref started);
+                    if (token.WaitHandle.WaitOne(20000))
+                    {
+                        Interlocked.Increment(ref cancelled);
+                    }
+                }));
+                var opener = Own(new RpcBuffer(channel, new RpcBufferOptions { RemoteCancel = true }));
+
+                using (var cancel = new CancellationTokenSource())
+                {
+                    var call = opener.RemoteRequestAsync(new byte[] { 1 }, 60000, cancel.Token);
+                    WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
+                    cancel.Cancel();
+                    var ended = WaitUntil(() => Volatile.Read(ref cancelled) == 1 && owner.CancellableHandlers == 0, 5000);
+
+                    outcomes.Add($"{shape}: {call.Result.Status}, the handler's token cancelled {ended}; cancels sent {opener.Statistics.CancelsSent}, received {owner.Statistics.CancelsReceived}; " +
+                        $"replies sent {owner.Statistics.ResponsesSent + owner.Statistics.ErrorsSent}, ignored {opener.Statistics.IgnoredReplies}, discarded {opener.Statistics.DiscardedResponses}");
+                    expected.Add($"{shape}: Cancelled, the handler's token cancelled True; cancels sent 1, received 1; replies sent 0, ignored 0, discarded 0");
+                }
+            }
+
+            Assert.AreEqual(string.Join("\n", expected), string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
+        public void Cancel_NoReplyAfterIt()
+        {
+            // By what the handler does once its token is cancelled
+            var outcomes = new List<string>();
+            foreach (var then in new[] { "returns", "throws OperationCanceledException", "throws another exception" })
+            {
+                var channel = name + "-" + then.Replace(' ', '-');
+                int ended = 0;
+                var owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, token) =>
+                {
+                    token.WaitHandle.WaitOne(20000);
+                    Interlocked.Increment(ref ended);
+                    if (then == "throws OperationCanceledException")
+                    {
+                        token.ThrowIfCancellationRequested();
+                    }
+                    if (then == "throws another exception")
+                    {
+                        throw new InvalidOperationException("boom");
+                    }
+                    return new byte[] { 1 };
+                }), Options(errorDetail: RpcErrorDetail.Message)));
+                var toOwner = Own(new CircularBuffer(channel + "_Owner_SharedMemory_MMF"));
+                var fromOwner = Own(new CircularBuffer(channel + "_Opener_SharedMemory_MMF"));
+
+                WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+                WritePacket(toOwner, CancelPacket(6, 5));
+                var done = WaitUntil(() => owner.Statistics.CancelsReceived == 1 && owner.CancellableHandlers == 0, 5000);
+                outcomes.Add($"{then}: finished {done}, packets written {CountPackets(fromOwner)}");
+            }
+
+            Assert.AreEqual(
+                "returns: finished True, packets written 0\n" +
+                "throws OperationCanceledException: finished True, packets written 0\n" +
+                "throws another exception: finished True, packets written 0",
+                string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
+        public void Cancel_OfAQueuedRequest_SkipsItsHandler()
+        {
+            var handled = new List<byte>();
+            var release = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, token) =>
+            {
+                lock (handled)
+                {
+                    handled.Add(payload[0]);
+                }
+                if (payload[0] == 1)
+                {
+                    release.Wait(10000);
+                }
+                return payload;
+            }), Options(RpcDispatch.Ordered)));
+            var opener = Own(new RpcBuffer(name, new RpcBufferOptions { RemoteCancel = true }));
+
+            using (var cancel = new CancellationTokenSource())
+            {
+                // The second waits behind the first, and is cancelled there
+                var first = opener.RemoteRequestAsync(new byte[] { 1 }, 20000);
+                var second = opener.RemoteRequestAsync(new byte[] { 2 }, 20000, cancel.Token);
+                var third = opener.RemoteRequestAsync(new byte[] { 3 }, 20000);
+                var queued = WaitUntil(() => Volatile.Read(ref owner.queuedRequests) == 2, 5000);
+                cancel.Cancel();
+                var arrived = WaitUntil(() => owner.Statistics.CancelsReceived == 1, 5000);
+                release.Set();
+                Task.WaitAll(first, second, third);
+
+                Assert.AreEqual(
+                    "queued True, cancel arrived True; Ok, Cancelled, Ok; handled 1, 3; responses sent 2, left 0",
+                    $"queued {queued}, cancel arrived {arrived}; {first.Result.Status}, {second.Result.Status}, {third.Result.Status}; handled {string.Join(", ", handled)}; " +
+                    $"responses sent {owner.Statistics.ResponsesSent}, left {(WaitUntil(() => owner.CancellableHandlers == 0, 2000) ? 0 : owner.CancellableHandlers)}");
+            }
+        }
+
+        [TestMethod]
+        public void Cancel_OfOneRequest_LeavesTheOthers()
+        {
+            var release = Own(new ManualResetEventSlim());
+            int started = 0;
+            var owner = Own(new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, token) =>
+            {
+                Interlocked.Increment(ref started);
+                WaitHandle.WaitAny(new[] { release.WaitHandle, token.WaitHandle }, 10000);
+                return new byte[] { token.IsCancellationRequested ? (byte)1 : (byte)0 };
+            }), Options()));
+            var opener = Own(new RpcBuffer(name, new RpcBufferOptions { RemoteCancel = true }));
+
+            using (var cancel = new CancellationTokenSource())
+            {
+                var kept = opener.RemoteRequestAsync(new byte[] { 1 }, 20000);
+                var dropped = opener.RemoteRequestAsync(new byte[] { 2 }, 20000, cancel.Token);
+                WaitUntil(() => Volatile.Read(ref started) == 2, 5000);
+                cancel.Cancel();
+                var oneLeft = WaitUntil(() => owner.CancellableHandlers == 1, 5000);
+                release.Set();
+
+                Assert.AreEqual(
+                    "one handler left True; the other call Ok, its token cancelled 0; the cancelled call Cancelled",
+                    $"one handler left {oneLeft}; the other call {kept.Result.Status}, its token cancelled {kept.Result.Data?[0]}; the cancelled call {dropped.Result.Status}");
+            }
+        }
+
+        [TestMethod]
+        public void Cancel_RunsWhatWaitsOnTheTokenOffTheReadThread()
+        {
+            // What the first handler registered on its token blocks until a later request has been handled, which takes the read
+            // thread
+            var later = Own(new ManualResetEventSlim());
+            var started = Own(new ManualResetEventSlim());
+            int sawLater = -1;
+            Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) =>
+            {
+                if (payload[0] == 2)
+                {
+                    later.Set();
+                    return;
+                }
+                token.Register(() => Volatile.Write(ref sawLater, later.Wait(5000) ? 1 : 0));
+                started.Set();
+                token.WaitHandle.WaitOne(10000);
+            }), Options()));
+            var opener = Own(new RpcBuffer(name, new RpcBufferOptions { RemoteCancel = true }));
+
+            using (var cancel = new CancellationTokenSource())
+            {
+                var first = opener.RemoteRequestAsync(new byte[] { 1 }, 20000, cancel.Token);
+                started.Wait(5000);
+                cancel.Cancel();
+                WaitUntil(() => opener.Statistics.CancelsSent == 1, 5000);
+                var second = opener.RemoteRequest(new byte[] { 2 }, 10000);
+                WaitUntil(() => Volatile.Read(ref sawLater) != -1, 10000);
+
+                Assert.AreEqual("Cancelled, Ok; the later request was handled meanwhile 1", $"{first.Result.Status}, {second.Status}; the later request was handled meanwhile {Volatile.Read(ref sawLater)}");
+            }
+        }
+
+        [TestMethod]
+        public void Cancel_ForAHandlerWithoutAToken_IsIgnored()
+        {
+            var release = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((id, payload) =>
+            {
+                release.Wait(10000);
+                return new byte[] { 7 };
+            }), Options()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            WritePacket(toOwner, CancelPacket(6, 5));
+            var arrived = WaitUntil(() => owner.Statistics.CancelsReceived == 1, 5000);
+            int before = CountPackets(fromOwner);
+            release.Set();
+            var reply = ReadPacketBytes(fromOwner, 3000);
+
+            // The handler runs on, and its response is sent as it always was
+            Assert.AreEqual(
+                "cancel arrived True, answered with 0 packets; then 20 02 00 00 01 00 00 00 <MsgId> 05 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 07",
+                $"cancel arrived {arrived}, answered with {before} packets; then {Hex(reply)}");
+        }
+
+        [TestMethod]
+        public void Cancel_ForAnUnknownRequest_IsIgnored()
+        {
+            var owner = Own(new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, token) => payload), Options()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            WritePacket(toOwner, CancelPacket(6, 12345));
+            var arrived = WaitUntil(() => owner.Statistics.CancelsReceived == 1, 5000);
+            int answered = CountPackets(fromOwner);
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 7, 0, new byte[] { 4 }, 1, 1));
+            var reply = ReadPacketBytes(fromOwner, 3000);
+
+            Assert.AreEqual(
+                "cancel arrived True, answered with 0 packets; the next request: 20 02 00 00 01 00 00 00 <MsgId> 07 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 04",
+                $"cancel arrived {arrived}, answered with {answered} packets; the next request: {Hex(reply)}");
+        }
+
+        [TestMethod]
+        public void Cancel_NotUnderstoodReply_IsIgnoredAndCounted()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            var response = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 100);
+            ReadPacketBytes(fromOwner, 3000);
+            var cancel = ReadPacketBytes(fromOwner, 3000);
+
+            // What SharedMemory 2.4.0 answers a message of a type it does not know, and then the late response to the request
+            WritePacket(toOwner, WithFlags(Packet(MessageType.ErrorInRpc, 91, BitConverter.ToUInt64(cancel, 8), new byte[0], 1, 1), 1));
+            WritePacket(toOwner, Packet(MessageType.RpcResponse, 92, BitConverter.ToUInt64(cancel, 16), new byte[] { 2 }, 1, 1));
+            WaitUntil(() => owner.Statistics.DiscardedResponses == 1, 5000);
+
+            Assert.AreEqual(
+                "TimedOut; ignored 1, discarded 1, errors received 0; packets written after them 0",
+                $"{response.Status}; ignored {owner.Statistics.IgnoredReplies}, discarded {owner.Statistics.DiscardedResponses}, errors received {owner.Statistics.ErrorsReceived}; " +
+                $"packets written after them {CountPackets(fromOwner)}");
+        }
+
+        [TestMethod]
+        public void CancelWithAFlag_GetsNotUnderstood()
+        {
+            int started = 0, cancelled = 0;
+            var release = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) =>
+            {
+                Interlocked.Increment(ref started);
+                release.Wait(10000);
+                Interlocked.Add(ref cancelled, token.IsCancellationRequested ? 1 : 0);
+            }), Options()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
+            WritePacket(toOwner, WithFlags(CancelPacket(6, 5), 0x8000));
+            var reply = ReadPacketBytes(fromOwner, 3000);
+            release.Set();
+            WaitUntil(() => owner.CancellableHandlers == 0, 5000);
+
+            Assert.AreEqual(
+                "20 03 01 00 00 00 00 00 <MsgId> 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; cancels received 0, the handler's token cancelled 0",
+                $"{Hex(reply)}; cancels received {owner.Statistics.CancelsReceived}, the handler's token cancelled {cancelled}");
+        }
+
+        [TestMethod]
+        public void Reset_ZeroesTheCancelCounters()
+        {
+            var owner = Own(new RpcBuffer(name, Cancelling()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            owner.RemoteRequest(new byte[] { 1 }, 5000, new CancellationToken(true));
+            WritePacket(toOwner, CancelPacket(6, 5));
+            WaitUntil(() => owner.Statistics.CancelsSent == 1 && owner.Statistics.CancelsReceived == 1, 5000);
+            Func<string> counts = () => $"sent {owner.Statistics.CancelsSent}, received {owner.Statistics.CancelsReceived}";
+            var before = counts();
+            owner.Statistics.Reset();
+
+            Assert.AreEqual("sent 1, received 1; after Reset: sent 0, received 0", $"{before}; after Reset: {counts()}");
+        }
+
         /// <summary>
         /// Handlers with a token bind to the constructors that take them, however they are written, and handlers without one, given
         /// options, to the constructors they bound to before. None is run: what is read is the constructor each call binds to.
@@ -316,6 +757,79 @@ namespace SharedMemoryTests
                 default:
                     return new RpcBuffer(channel, async (id, payload, token) => { await Task.Yield(); body(id, payload, token); return new byte[] { 9 }; }, options);
             }
+        }
+
+        static RpcBufferOptions Cancelling()
+        {
+            return new RpcBufferOptions { BufferCapacity = Capacity, RemoteCancel = true };
+        }
+
+        static byte[] CancelPacket(ulong msgId, ulong requestId)
+        {
+            return Packet(MessageType.Cancel, msgId, requestId, new byte[0], 1, 1);
+        }
+
+        /// <summary>
+        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
+        /// </summary>
+        static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
+        {
+            var node = new byte[Capacity];
+            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
+            {
+                return new byte[0];
+            }
+            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
+            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
+            return packet;
+        }
+
+        /// <summary>
+        /// How many packets the ring holds, and gets in the 300 ms after the last.
+        /// </summary>
+        static int CountPackets(CircularBuffer ring)
+        {
+            var node = new byte[Capacity];
+            int count = 0;
+            while (ring.Read(node, 0, 300) > 0)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Fills a ring, so that its writer finds no room, and returns how many nodes that took.
+        /// </summary>
+        static int Fill(CircularBuffer ring)
+        {
+            var junk = new byte[Capacity];
+            int count = 0;
+            while (ring.Write(junk, 0, 0) > 0)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// A packet's bytes in hex, with the eight bytes of its own id shown as &lt;MsgId&gt;, and those that name
+        /// <paramref name="request"/>, if it is given, as &lt;the request's id&gt;.
+        /// </summary>
+        static string Hex(byte[] packet, byte[] request = null)
+        {
+            var parts = packet.Select(b => b.ToString("X2")).ToList();
+            if (parts.Count >= 32)
+            {
+                if (request != null && BitConverter.ToUInt64(packet, 16) == BitConverter.ToUInt64(request, 8))
+                {
+                    parts.RemoveRange(16, 8);
+                    parts.Insert(16, "<the request's id>");
+                }
+                parts.RemoveRange(8, 8);
+                parts.Insert(8, "<MsgId>");
+            }
+            return string.Join(" ", parts);
         }
 
         T Own<T>(T item) where T : IDisposable
