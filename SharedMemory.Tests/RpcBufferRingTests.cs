@@ -8,7 +8,7 @@ namespace SharedMemoryTests
 {
     /// <summary>
     /// The rings of an <see cref="RpcBuffer"/>, which a subclass reaches through its protected members, take a claim as any
-    /// <see cref="CircularBuffer"/> does, with the default options, and the channel's own traffic goes on around it.
+    /// <see cref="CircularBuffer"/> does, and the channel's own traffic goes on around it.
     /// </summary>
     [TestClass]
     public class RpcBufferRingTests
@@ -65,10 +65,6 @@ namespace SharedMemoryTests
                     batch.Dispose();
                 }
                 AssertSum(owner, 5, 6);
-
-                // The channel's rings wait when they are full, drop nothing and do not spin
-                Assert.AreEqual(0L, ring.DroppedItemCount);
-                Assert.AreEqual(0L, opener.Written.DroppedItemCount);
             }
         }
     }

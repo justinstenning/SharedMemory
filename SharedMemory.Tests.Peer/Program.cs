@@ -46,8 +46,7 @@ namespace SharedMemoryTests.Peer
     ///                              CircularBuffer.TryClaimBatchForReading of up to max items, then Release, timeout 1000 by
     ///                              default; replies with the status, how many items, and each item's bytes as hex, with
     ///                              commas between. Not against the .NET Framework 3.5 build
-    /// openring {name} {full mode} [{spin count}]
-    ///                              opens a CircularBuffer with those options: Wait, Fail or DropOldest
+    /// openring {name} {full mode}  opens a CircularBuffer with that full mode: Wait, Fail or DropOldest
     /// writenumbers {first} {count} [{timeout ms}]
     ///                              CircularBuffer.Write of count items, each a number as four bytes, from first on, timeout
     ///                              1000 by default; replies with how many were written and the ring's DroppedItemCount
@@ -151,7 +150,6 @@ namespace SharedMemoryTests.Peer
                     buffer = new CircularBuffer(args[1], InDirectory(new CircularBufferOptions
                     {
                         FullMode = (CircularBufferFullMode)Enum.Parse(typeof(CircularBufferFullMode), args[2]),
-                        SpinCount = args.Length > 3 ? Number(args[3]) : 0,
                     }));
                     return null;
                 case "writenumbers":
