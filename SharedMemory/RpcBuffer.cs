@@ -231,7 +231,7 @@ namespace SharedMemory
     [StructLayout(LayoutKind.Explicit, Size = Size)]
     internal struct RpcPacketHeader
     {
-        internal const int Size = 32; // and the HeaderLength this version writes
+        internal const int Size = 32; // and the HeaderLength this version writes, but for a packet with hints
 
         // The flags this version knows, both only on an error. Any other bit, or one of these on a request or a response, is
         // not understood.
@@ -241,6 +241,15 @@ namespace SharedMemory
         // ErrorDetail: the error's payload is the text of the exception its sender's handler threw, in UTF-8. A reader that
         // does not know the flag fails the request without reading the payload, so the text never goes without it
         internal const ushort ErrorDetail = 2;
+
+        // The four bytes after the header, when HeaderLength is 36 or more: hints, bits that a reader may ignore, as one
+        // that does not know them does. A packet with no hint leaves them out
+        internal const int HintsOffset = Size;
+        internal const int SizeWithHints = Size + 4;
+
+        // The one hint this version knows, on a request: its sender wants no reply. A reader that does not know it answers as
+        // it answers any request
+        internal const int NoReply = 1;
 
         [FieldOffset(0)] public byte HeaderLength; // bytes from the start of the packet to its payload
         [FieldOffset(1)] public MessageType MsgType;
@@ -304,6 +313,10 @@ namespace SharedMemory
         /// The size of the whole message, as its first packet gave it. <see cref="Data"/> grows towards it as packets arrive
         /// </summary>
         internal int PayloadSize { get; set; }
+        /// <summary>
+        /// Whether the sender of this incoming request wants no reply to it, as its first packet said
+        /// </summary>
+        internal bool NoReply { get; set; }
         /// <summary>
         /// Whether code awaiting the response must run on the thread pool, rather than on the read thread that completes it
         /// </summary>
@@ -405,7 +418,8 @@ namespace SharedMemory
     public class RpcStatistics
     {
         /// <summary>
-        /// The protocol overhead per packet
+        /// The protocol overhead per packet, in bytes. The packets of a message sent by <see cref="RpcBuffer.Post"/> carry four
+        /// bytes more.
         /// </summary>
         public int ProtocolOverheadPerPacket { get; internal set; }
 
@@ -451,6 +465,12 @@ namespace SharedMemory
         public ulong ErrorsReceived { get { return (ulong)Interlocked.Read(ref errorsReceived); } }
 
         /// <summary>
+        /// The number of requests received that asked for no reply, sent by <see cref="RpcBuffer.Post"/> at the other end. Each is also
+        /// counted in <see cref="RequestsReceived"/>.
+        /// </summary>
+        public ulong PostsReceived { get { return (ulong)Interlocked.Read(ref postsReceived); } }
+
+        /// <summary>
         /// The number of bytes written to channel (excluding protocol overhead)
         /// </summary>
         public ulong BytesWritten { get { return (ulong)Interlocked.Read(ref bytesWritten); } }
@@ -483,6 +503,12 @@ namespace SharedMemory
         public ulong LastDiscardedResponseId { get { return unchecked((ulong)Interlocked.Read(ref lastDiscardedResponseId)); } }
 
         /// <summary>
+        /// The number of replies received to messages that need none, those sent by <see cref="RpcBuffer.Post"/>. An other end
+        /// running SharedMemory 2.4.0 sends one for each. They are dropped, and not counted in <see cref="DiscardedResponses"/>.
+        /// </summary>
+        public ulong IgnoredReplies { get { return (ulong)Interlocked.Read(ref ignoredReplies); } }
+
+        /// <summary>
         /// The total number of messages sent
         /// </summary>
         public ulong MessagesSent { get { return RequestsSent + ResponsesSent + ErrorsSent; } }
@@ -501,6 +527,11 @@ namespace SharedMemory
         /// The number of error messages sent
         /// </summary>
         public ulong ErrorsSent { get { return (ulong)Interlocked.Read(ref errorsSent); } }
+
+        /// <summary>
+        /// The number of messages sent by <see cref="RpcBuffer.Post"/>. Each is also counted in <see cref="RequestsSent"/>.
+        /// </summary>
+        public ulong PostsSent { get { return (ulong)Interlocked.Read(ref postsSent); } }
 
         /// <summary>
         /// Number of timeouts
@@ -527,6 +558,7 @@ namespace SharedMemory
         long bytesRead, packetsRead, requestsReceived, responsesReceived, errorsReceived;
         long bytesWritten, packetsWritten, discardedResponses, lastDiscardedResponseId;
         long requestsSent, responsesSent, errorsSent, timeouts, lastTimeout;
+        long postsSent, postsReceived, ignoredReplies;
         long maxWaitWriteTicks = -1, maxWaitReadTicks = -1;
 
         // The wait timings keep only differences, so they read UtcNow, which skips Now's time zone lookup
@@ -618,6 +650,21 @@ namespace SharedMemory
             Interlocked.Exchange(ref lastTimeout, DateTime.Now.ToBinary());
         }
 
+        internal void PostSent()
+        {
+            Interlocked.Increment(ref postsSent);
+        }
+
+        internal void PostReceived()
+        {
+            Interlocked.Increment(ref postsReceived);
+        }
+
+        internal void IgnoreReply()
+        {
+            Interlocked.Increment(ref ignoredReplies);
+        }
+
         internal void DiscardResponse(ulong msgId)
         {
             Interlocked.Increment(ref discardedResponses);
@@ -651,6 +698,9 @@ namespace SharedMemory
             Interlocked.Exchange(ref errorsSent, 0);
             Interlocked.Exchange(ref discardedResponses, 0);
             Interlocked.Exchange(ref lastDiscardedResponseId, 0);
+            Interlocked.Exchange(ref postsSent, 0);
+            Interlocked.Exchange(ref postsReceived, 0);
+            Interlocked.Exchange(ref ignoredReplies, 0);
         }
     }
 
@@ -727,10 +777,11 @@ namespace SharedMemory
         private readonly RpcErrorDetail errorDetail; // what this end tells the other when its handler throws
 
         // The send loop's packet, which writePacket writes into a node of the write buffer: its header, which says where its
-        // bytes are in the message, and the message. Only the holder of the send lock sets or reads them, and writePacket runs
+        // bytes are in the message, its hints, which go in only if the header has room for them, and the message. Only the holder of the send lock sets or reads them, and writePacket runs
         // only inside the ring's Write, under that lock
         private readonly Func<IntPtr, int> writePacket;
         private RpcPacketHeader sendHeader;
+        private int sendHints;
         private byte[] sendPayload;
 
         /// <summary>
@@ -1302,11 +1353,23 @@ namespace SharedMemory
             return request;
         }
 
-        ulong NextMessageId()
+        // The ids of messages that no reply is wanted for have the top bit set, and all others have it clear. A reply that names
+        // an id with it set, and matches no request, is told by that alone from a late response to a request. The bit means
+        // nothing to the other end, which only repeats an id in its reply
+        const ulong noReplyIdBit = 1UL << 63;
+
+        // Both kinds of id come from the one counter, so that no two messages of this instance share one
+        ulong NextMessageId(bool noReply = false)
         {
             lock (mutex)
             {
-                return messageId++;
+                ulong id;
+                do
+                {
+                    id = messageId++ & ~noReplyIdBit;
+                }
+                while (id == 0);
+                return noReply ? id | noReplyIdBit : id;
             }
         }
 
@@ -1359,6 +1422,45 @@ namespace SharedMemory
             return SendMessage(request, args, timeoutMs, cancellationToken);
         }
 
+        /// <summary>
+        /// Sends a message to the other end's handler without asking for a reply. Returns once the message is in the channel,
+        /// without waiting for the handler.
+        /// </summary>
+        /// <param name="args">The message (if any) as a byte array, which the other end's handler is given as it is given a
+        /// request's</param>
+        /// <param name="timeoutMs">How long to wait to send the message, in milliseconds (defaults to 30 s): for other sends to
+        /// finish and for room in the buffer, in all. <see cref="Timeout.Infinite"/> waits without limit. 0 does not wait: the
+        /// message is sent only if it can be at once.</param>
+        /// <returns>True if the whole message was written. False if it was not within <paramref name="timeoutMs"/>, or if this instance
+        /// was disposed or the channel closed while it waited.</returns>
+        /// <remarks>
+        /// <para>Nothing tells the sender whether the handler ran or threw, and what the handler returns is dropped. Use
+        /// <see cref="RemoteRequest"/> to know.</para>
+        /// <para>An other end running SharedMemory 2.4.0 handles the message as an ordinary request and replies. This end drops
+        /// the reply, and counts it in <see cref="RpcStatistics.IgnoredReplies"/>.</para>
+        /// <para>A subclass's override of SendMessage is not called for a post.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeoutMs"/> is negative and not
+        /// <see cref="Timeout.Infinite"/>.</exception>
+        /// <exception cref="ObjectDisposedException">Thrown if this object has been disposed</exception>
+        /// <exception cref="InvalidOperationException">Thrown if the underlying buffers have been closed by the channel owner</exception>
+        public bool Post(byte[] args = null, int timeoutMs = defaultTimeoutMs)
+        {
+            if (timeoutMs < Timeout.Infinite)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeoutMs), timeoutMs, "cannot be negative, unless it is Timeout.Infinite");
+            }
+            ThrowIfDisposedOrShutdown();
+
+            if (WriteMessage(MessageType.RpcRequest, 0, RpcPacketHeader.NoReply, NextMessageId(noReply: true), args, 0, timeoutMs, Stopwatch.GetTimestamp()) != RpcResponseStatus.Ok)
+            {
+                return false;
+            }
+            Statistics.MessageSent(MessageType.RpcRequest, args?.Length ?? 0);
+            Statistics.PostSent();
+            return true;
+        }
+
         async Task<RpcResponse> SendMessage(RpcRequest request, byte[] payload, int timeout = defaultTimeoutMs, CancellationToken cancellationToken = default)
         {
             return await SendMessage(MessageType.RpcRequest, request, payload, timeout: timeout, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -1392,7 +1494,7 @@ namespace SharedMemory
             var sent = RpcResponseStatus.Failed;
             try
             {
-                sent = WriteMessage(msgType, 0, msgId, payload, responseMsgId, timeout, sending);
+                sent = WriteMessage(msgType, 0, 0, msgId, payload, responseMsgId, timeout, sending);
                 success = sent == RpcResponseStatus.Ok;
             }
             finally
@@ -1506,8 +1608,9 @@ namespace SharedMemory
         }
 
         // Writes a message's packets. Returns Ok once the whole message is in the channel; TimedOut if the send lock or room
-        // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it
-        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it. Hints go
+        // in every packet, after a header that is longer for them; with none, the header is 32 bytes
+        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
         {
             // Dispose sets the property to null, and closes the buffer only under the send lock
             var writeBuffer = WriteBuffer;
@@ -1517,14 +1620,16 @@ namespace SharedMemory
             }
 
             // A request waits for the send lock and for room up to the caller's timeout. A reply, or a request
-            // that does not wait for its response (a timeout of 0), waits for room up to 1 s a packet
-            var waitsForCaller = msgType == MessageType.RpcRequest && (timeout > 0 || timeout == Timeout.Infinite);
+            // that does not wait for its response (a timeout of 0), waits for room up to 1 s a packet. A request that wants no
+            // reply has nothing to wait for but these, so its timeout of 0 does not wait at all
+            var waitsForCaller = msgType == MessageType.RpcRequest && (timeout > 0 || timeout == Timeout.Infinite || (hints & RpcPacketHeader.NoReply) != 0);
 
             // Send the request packets
             var locked = false;
             // The send fields as this send found them. Code that runs while a send waits for room can send again on the same
             // thread, as a wait on an STA thread runs COM calls, and the outer send gets its packet back when the inner one ends
             var outerHeader = default(RpcPacketHeader);
+            var outerHints = 0;
             byte[] outerPayload = null;
             try
             {
@@ -1548,6 +1653,7 @@ namespace SharedMemory
                 }
 
                 outerHeader = sendHeader;
+                outerHints = sendHints;
                 outerPayload = sendPayload;
 
                 // Nothing more is sent once Dispose has begun
@@ -1556,18 +1662,21 @@ namespace SharedMemory
                     return RpcResponseStatus.Closed;
                 }
 
-                // The packet for writePacket: the header, and msg. The message goes in packets of as many bytes as a node holds
+                // The packet for writePacket: the header, the hints, and msg. The message goes in packets of as many bytes as a node holds
                 // after the header, each full but the last; an empty message is one packet with no bytes
                 int payloadSize = msg?.Length ?? 0;
+                int headerLength = hints == 0 ? RpcPacketHeader.Size : RpcPacketHeader.SizeWithHints;
+                int packetRoom = msgBufferLength - (headerLength - protocolLength);
                 sendHeader = new RpcPacketHeader
                 {
-                    HeaderLength = RpcPacketHeader.Size,
+                    HeaderLength = (byte)headerLength,
                     MsgType = msgType,
                     Flags = flags,
                     PayloadSize = payloadSize,
                     MsgId = msgId,
                     ResponseId = responseMsgId
                 };
+                sendHints = hints;
                 sendPayload = msg;
 
                 int offset = 0;
@@ -1579,7 +1688,7 @@ namespace SharedMemory
                     }
 
                     int left = payloadSize - offset;
-                    int packetLength = left > msgBufferLength ? msgBufferLength : left;
+                    int packetLength = left > packetRoom ? packetRoom : left;
                     if (packetLength < 0 || (packetLength == 0 && left > 0))
                     {
                         // A node with no room for the message after the header, in rings an opener found that no RpcBuffer
@@ -1618,7 +1727,7 @@ namespace SharedMemory
                         return RpcResponseStatus.Closed;
                     }
 
-                    Statistics.WritePacket(bytes - protocolLength);
+                    Statistics.WritePacket(bytes - headerLength);
 
                     offset += packetLength;
                     if (offset >= payloadSize)
@@ -1634,6 +1743,7 @@ namespace SharedMemory
                     // An outer send on this thread gets its packet back. Otherwise the fields go back to holding no caller's
                     // array, so that none is kept once its send ends
                     sendHeader = outerHeader;
+                    sendHints = outerHints;
                     sendPayload = outerPayload;
                     Monitor.Exit(lock_sendQ);
                 }
@@ -1642,18 +1752,23 @@ namespace SharedMemory
             return RpcResponseStatus.Ok;
         }
 
-        // Writes the send loop's packet into a node of the write buffer: the header, then the packet's bytes straight from the
-        // caller's array. Returns the bytes written. The ring calls it only once it has a node, under the send lock
+        // Writes the send loop's packet into a node of the write buffer: the header, its hints if it has any, then the packet's
+        // bytes straight from the caller's array. Returns the bytes written. The ring calls it only once it has a node, under the send lock
         int WritePacket(IntPtr node)
         {
             FastStructure<RpcPacketHeader>.StructureToPtr(ref sendHeader, node);
 
-            if (sendHeader.PacketLength > 0)
+            if (sendHeader.HeaderLength >= RpcPacketHeader.SizeWithHints)
             {
-                FastStructure.WriteBytes(node + protocolLength, sendPayload, sendHeader.PayloadOffset, sendHeader.PacketLength);
+                Marshal.WriteInt32(node, RpcPacketHeader.HintsOffset, sendHints);
             }
 
-            return protocolLength + sendHeader.PacketLength;
+            if (sendHeader.PacketLength > 0)
+            {
+                FastStructure.WriteBytes(node + sendHeader.HeaderLength, sendPayload, sendHeader.PayloadOffset, sendHeader.PacketLength);
+            }
+
+            return sendHeader.HeaderLength + sendHeader.PacketLength;
         }
 
         static int RemainingTimeout(int timeout, long started)
@@ -1742,6 +1857,17 @@ namespace SharedMemory
                     {
                         if (!Requests.TryGetValue(header.ResponseId, out request))
                         {
+                            if ((header.ResponseId & noReplyIdBit) != 0)
+                            {
+                                // It answers a message that wanted no reply, as SharedMemory 2.4.0 does. Counted once,
+                                // whatever its packets
+                                if (header.PayloadOffset == 0)
+                                {
+                                    Statistics.IgnoreReply();
+                                }
+                                return protocolLength;
+                            }
+
                             // The response received does not have a  matching message that was sent
                             Statistics.DiscardResponse(header.ResponseId);
                             return protocolLength;
@@ -1789,6 +1915,10 @@ namespace SharedMemory
                     if (header.PayloadOffset == 0)
                     {
                         request.PayloadSize = header.PayloadSize;
+                        // The hints count on a message's first packet. One this version does not know is ignored, as is any
+                        // on a reply
+                        request.NoReply = !isReply && header.HeaderLength >= RpcPacketHeader.SizeWithHints &&
+                            (Marshal.ReadInt32(ptr, RpcPacketHeader.HintsOffset) & RpcPacketHeader.NoReply) != 0;
                         if (header.PayloadSize > 0)
                         {
                             request.Data = new byte[Math.Min(header.PayloadSize, firstAllocationLimit)];
@@ -1846,6 +1976,10 @@ namespace SharedMemory
                         }
                         else if (header.MsgType == MessageType.RpcRequest)
                         {
+                            if (request.NoReply)
+                            {
+                                Statistics.PostReceived();
+                            }
                             StartHandling(request);
                         }
                     }
@@ -1994,7 +2128,7 @@ namespace SharedMemory
         {
             Task.Run(() =>
             {
-                if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
+                if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, 0, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
                 {
                     Statistics.MessageSent(MessageType.ErrorInRpc, 0);
                 }
@@ -2061,7 +2195,7 @@ namespace SharedMemory
                     Interlocked.Decrement(ref runningHandlers);
                 }
 
-                if (handled)
+                if (handled && !request.NoReply)
                 {
                     await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), result, request.MsgId, cancellationToken: cancellationToken)
                         .ConfigureAwait(false);
@@ -2069,6 +2203,12 @@ namespace SharedMemory
             }
             catch (Exception ex)
             {
+                if (request.NoReply)
+                {
+                    // Its sender waits for nothing, an error included
+                    return;
+                }
+
                 if (errorDetail == RpcErrorDetail.None)
                 {
                     await SendMessage(MessageType.ErrorInRpc, CreateMessageRequest(), null, request.MsgId)
@@ -2088,7 +2228,7 @@ namespace SharedMemory
         void SendErrorWithDetail(ulong msgId, Exception exception)
         {
             var text = ErrorText(exception, errorDetail == RpcErrorDetail.Full, msgBufferLength);
-            if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
+            if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, 0, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
             {
                 Statistics.MessageSent(MessageType.ErrorInRpc, text.Length);
             }
