@@ -181,6 +181,45 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void Post_ReceiverWritesNoReply_WhateverItsOptions()
+        {
+            var answered = new List<string>();
+            foreach (var dispatch in new[] { RpcDispatch.Concurrent, RpcDispatch.Ordered })
+            {
+                foreach (var detail in new[] { RpcErrorDetail.None, RpcErrorDetail.Message, RpcErrorDetail.Full })
+                {
+                    var channel = $"{name}-{dispatch}-{detail}";
+                    Own(new RpcBuffer(channel, (Func<ulong, byte[], byte[]>)((id, payload) =>
+                    {
+                        if (payload[0] == 0xEE)
+                        {
+                            throw new InvalidOperationException("boom");
+                        }
+                        return payload;
+                    }), new RpcBufferOptions { BufferCapacity = Capacity, Dispatch = dispatch, ErrorDetail = detail }));
+                    var toOwner = Own(new CircularBuffer(channel + "_Owner_SharedMemory_MMF"));
+                    var fromOwner = Own(new CircularBuffer(channel + "_Opener_SharedMemory_MMF"));
+
+                    // A post whose handler throws, one whose handler returns a result, and a request, whose reply is the only one
+                    WritePacket(toOwner, PostPacket(TopBit | 1, 1, new byte[] { 0xEE }));
+                    WritePacket(toOwner, PostPacket(TopBit | 2, 1, new byte[] { 1 }));
+                    WritePacket(toOwner, Packet(MessageType.RpcRequest, 3, 0, new byte[] { 2 }, 1, 1));
+                    PacketHeader reply;
+                    var ids = new List<ulong>();
+                    while (TryReadPacket(fromOwner, ids.Count == 0 ? 5000 : 200, out reply))
+                    {
+                        ids.Add(reply.ResponseId);
+                    }
+                    answered.Add($"{dispatch}, {detail}: {string.Join(", ", ids)}");
+                }
+            }
+
+            Assert.AreEqual(
+                "Concurrent, None: 3; Concurrent, Message: 3; Concurrent, Full: 3; Ordered, None: 3; Ordered, Message: 3; Ordered, Full: 3",
+                string.Join("; ", answered));
+        }
+
+        [TestMethod]
         public void Post_ReplyFromAnOlderPeer_IsIgnoredAndCounted()
         {
             var owner = Own(new RpcBuffer(name, bufferCapacity: Capacity));

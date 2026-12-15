@@ -250,6 +250,7 @@ namespace SharedMemoryTests
             var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
 
             WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
             WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
             var both = WaitUntil(() => Volatile.Read(ref started) == 2, 5000);
             WritePacket(toOwner, CancelPacket(6, 5));
@@ -465,6 +466,7 @@ namespace SharedMemoryTests
                     WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
                     cancel.Cancel();
                     var ended = WaitUntil(() => Volatile.Read(ref cancelled) == 1 && owner.CancellableHandlers == 0, 5000);
+                    WaitUntil(() => opener.Statistics.CancelsSent == 1, 2000);
 
                     outcomes.Add($"{shape}: {call.Result.Status}, the handler's token cancelled {ended}; cancels sent {opener.Statistics.CancelsSent}, received {owner.Statistics.CancelsReceived}; " +
                         $"replies sent {owner.Statistics.ResponsesSent + owner.Statistics.ErrorsSent}, ignored {opener.Statistics.IgnoredReplies}, discarded {opener.Statistics.DiscardedResponses}");
@@ -483,9 +485,10 @@ namespace SharedMemoryTests
             foreach (var then in new[] { "returns", "throws OperationCanceledException", "throws another exception" })
             {
                 var channel = name + "-" + then.Replace(' ', '-');
-                int ended = 0;
+                int started = 0, ended = 0;
                 var owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, token) =>
                 {
+                    Volatile.Write(ref started, 1);
                     token.WaitHandle.WaitOne(20000);
                     Interlocked.Increment(ref ended);
                     if (then == "throws OperationCanceledException")
@@ -501,16 +504,18 @@ namespace SharedMemoryTests
                 var toOwner = Own(new CircularBuffer(channel + "_Owner_SharedMemory_MMF"));
                 var fromOwner = Own(new CircularBuffer(channel + "_Opener_SharedMemory_MMF"));
 
+                // The handler has started before the cancel arrives: one that has not is skipped
                 WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+                WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
                 WritePacket(toOwner, CancelPacket(6, 5));
                 var done = WaitUntil(() => owner.Statistics.CancelsReceived == 1 && owner.CancellableHandlers == 0, 5000);
-                outcomes.Add($"{then}: finished {done}, packets written {CountPackets(fromOwner)}");
+                outcomes.Add($"{then}: finished {done}, handlers run {ended}, packets written {CountPackets(fromOwner)}");
             }
 
             Assert.AreEqual(
-                "returns: finished True, packets written 0\n" +
-                "throws OperationCanceledException: finished True, packets written 0\n" +
-                "throws another exception: finished True, packets written 0",
+                "returns: finished True, handlers run 1, packets written 0\n" +
+                "throws OperationCanceledException: finished True, handlers run 1, packets written 0\n" +
+                "throws another exception: finished True, handlers run 1, packets written 0",
                 string.Join("\n", outcomes));
         }
 
@@ -544,6 +549,7 @@ namespace SharedMemoryTests
                 var arrived = WaitUntil(() => owner.Statistics.CancelsReceived == 1, 5000);
                 release.Set();
                 Task.WaitAll(first, second, third);
+                WaitUntil(() => owner.Statistics.ResponsesSent == 2, 2000);
 
                 Assert.AreEqual(
                     "queued True, cancel arrived True; Ok, Cancelled, Ok; handled 1, 3; responses sent 2, left 0",
