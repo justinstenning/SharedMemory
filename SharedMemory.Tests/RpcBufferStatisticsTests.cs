@@ -121,6 +121,36 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void PendingRequests_CountsARequestBeingSent_AndNoPost()
+        {
+            var owner = Own(new RpcBuffer(name, Options(RpcDispatch.Concurrent)));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            Fill(fromOwner);
+            var junk = new byte[Capacity];
+
+            // A post waits for room, and gets it. Then a request does, and is read and not answered
+            var posting = Task.Factory.StartNew(() => owner.Post(new byte[] { 1 }, 20000), TaskCreationOptions.LongRunning);
+            var postWaits = WaitUntil(() => HasTriedToWrite(owner), 5000);
+            var whilePosting = owner.Statistics.PendingRequests;
+            fromOwner.Read(junk, 0, 1000);
+            var posted = posting.Result;
+            var afterPost = owner.Statistics.PendingRequests;
+
+            var before = LastWriteStarted(owner);
+            var calling = Task.Factory.StartNew(() => owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 20000), TaskCreationOptions.LongRunning);
+            var requestWaits = WaitUntil(() => HasTriedToWrite(owner, before), 5000) && !calling.IsCompleted;
+            var whileSending = owner.Statistics.PendingRequests;
+            fromOwner.Read(junk, 0, 1000);
+            calling.Wait(5000);
+            var afterSending = owner.Statistics.PendingRequests;
+
+            Assert.AreEqual(
+                "a post waits for room True: pending 0, then posted True: pending 0; a request waits for room True: pending 1, then sent: pending 1",
+                $"a post waits for room {postWaits}: pending {whilePosting}, then posted {posted}: pending {afterPost}; " +
+                $"a request waits for room {requestWaits}: pending {whileSending}, then sent: pending {afterSending}");
+        }
+
+        [TestMethod]
         public void Gauges_AfterDispose_CountOnlyTheHandlersStillRunning()
         {
             using (var release = new ManualResetEventSlim())
@@ -210,8 +240,8 @@ namespace SharedMemoryTests
                     owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 50);
                     WritePacket(toOwner, Packet(MessageType.RpcResponse, 1, 1UL << 63 | 5, new byte[] { 1 }, 1, 1));
                     WritePacket(toOwner, Packet(MessageType.Cancel, 2, 99, new byte[0], 1, 1));
-                    WritePacket(toOwner, PostPacket(3));
-                    WritePacket(toOwner, PostPacket(4));
+                    WritePacket(toOwner, PostPacket(3, 1, new byte[] { 7 }));
+                    WritePacket(toOwner, PostPacket(4, 1, new byte[] { 7 }));
                     WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[PacketPayload + 1], 1, 2));
                     var call = owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 20000);
                     WaitUntil(() => statistics.PacketsRead == 5 && statistics.RunningHandlers == 1 && statistics.CancelsSent == 1 &&
@@ -267,21 +297,6 @@ namespace SharedMemoryTests
         static RpcBufferOptions Options(RpcDispatch dispatch)
         {
             return new RpcBufferOptions { BufferCapacity = Capacity, Dispatch = dispatch };
-        }
-
-        /// <summary>
-        /// A request of one byte that asks for no reply, as Post sends it.
-        /// </summary>
-        static byte[] PostPacket(ulong msgId)
-        {
-            return Packet(new PacketHeader
-            {
-                HeaderLength = 36,
-                Type = MessageType.RpcRequest,
-                PayloadSize = 1,
-                MsgId = msgId,
-                PacketLength = 1,
-            }, new byte[] { 1, 0, 0, 0, 7 });
         }
 
         T Own<T>(T item) where T : IDisposable

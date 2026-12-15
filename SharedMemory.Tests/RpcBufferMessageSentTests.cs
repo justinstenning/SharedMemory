@@ -120,6 +120,7 @@ namespace SharedMemoryTests
             Assert.AreEqual(
                 string.Join("\n", packets.Select((packet, i) => $"{BitConverter.ToUInt64(packet, 8)} sent True: {Describe(packet, i == 0 ? null : packets[i - 1])}")),
                 string.Join("\n", seen.All.Select((m, i) => $"{m.MessageId} sent {m.Sent}: {Describe(m, i == 0 ? 0 : seen.All[i - 1].MessageId)}")));
+            Assert.AreEqual("payload null: False, True, True, False, True, False, True", "payload null: " + string.Join(", ", seen.All.Select(m => m.Payload == null)));
         }
 
         [TestMethod]

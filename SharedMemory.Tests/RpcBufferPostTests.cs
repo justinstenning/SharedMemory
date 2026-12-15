@@ -288,8 +288,9 @@ namespace SharedMemoryTests
             Fill(fromOwner);
 
             // Another send holds the channel while it waits for room
-            var sending = Task.Run(() => owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 2000));
-            Thread.Sleep(300);
+            var before = LastWriteStarted(owner);
+            var sending = Task.Factory.StartNew(() => owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 2000), TaskCreationOptions.LongRunning);
+            WaitUntil(() => HasTriedToWrite(owner, before), 1500);
             var watch = Stopwatch.StartNew();
             var posted = owner.Post(new byte[] { 1 }, 0);
             var took = watch.ElapsedMilliseconds;
@@ -299,6 +300,28 @@ namespace SharedMemoryTests
             Assert.AreEqual(
                 "with room: posted True; while another send waits: posted False, at once True, the other still waiting True",
                 $"with room: posted {withRoom}; while another send waits: posted {posted}, at once {took < 500}, the other still waiting {stillSending}",
+                $"took {took} ms");
+        }
+
+        [TestMethod]
+        public void Post_SharesItsTimeoutBetweenTheWaitsForAnotherSendAndForRoom()
+        {
+            var owner = Own(new RpcBuffer(name, bufferCapacity: Capacity));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            Fill(fromOwner);
+
+            // Another send holds the channel for most of the post's time, and there is no room after it either. Were each wait
+            // given the whole timeout, the post would take about 3.5 s
+            var sending = Task.Factory.StartNew(() => owner.Post(new byte[] { 1 }, 1500), TaskCreationOptions.LongRunning);
+            var holds = WaitUntil(() => HasTriedToWrite(owner), 1000);
+            var first = LastWriteStarted(owner);
+            var watch = Stopwatch.StartNew();
+            var posted = owner.Post(new byte[] { 1 }, 2000);
+            var took = watch.ElapsedMilliseconds;
+
+            Assert.AreEqual(
+                "another send waits True; posted False, after it had the channel True, within its timeout True; the other False",
+                $"another send waits {holds}; posted {posted}, after it had the channel {HasTriedToWrite(owner, first)}, within its timeout {took >= 1900 && took < 3000}; the other {sending.Result}",
                 $"took {took} ms");
         }
 
@@ -368,6 +391,28 @@ namespace SharedMemoryTests
             Assert.AreEqual(
                 "before Dispose False; ended True, posted False, timeouts 0",
                 $"before Dispose {early}; ended {ended}, posted {ended && posting.Result}, timeouts {owner.Statistics.Timeouts}");
+        }
+
+        [TestMethod]
+        public void Post_ChannelClosedWhileItWaitsForRoom_ReturnsFalse()
+        {
+            // Rings that the test owns, so that nobody reads what the opener writes
+            using (RpcBufferLifetimeTests.HoldOwnerRole(name + "SharedMemory_OwnerMutex"))
+            using (var toOpener = new CircularBuffer(name + "_Opener_SharedMemory_MMF", 10, Capacity))
+            using (var fromOpener = new CircularBuffer(name + "_Owner_SharedMemory_MMF", 10, Capacity))
+            using (var opener = new RpcBuffer(name))
+            {
+                Fill(fromOpener);
+                var posting = Task.Factory.StartNew(() => opener.Post(new byte[] { 1 }, 20000), TaskCreationOptions.LongRunning);
+                var waiting = WaitUntil(() => HasTriedToWrite(opener), 5000) && !posting.IsCompleted;
+                fromOpener.Dispose();
+                toOpener.Dispose();
+                var ended = posting.Wait(5000);
+
+                Assert.AreEqual(
+                    "waiting True; ended True, posted False, timeouts 0",
+                    $"waiting {waiting}; ended {ended}, posted {ended && posting.Result}, timeouts {opener.Statistics.Timeouts}");
+            }
         }
 
         [TestMethod]
@@ -552,6 +597,80 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void HeaderLongerThan36Bytes_HasTheHint()
+        {
+            var handled = new List<string>();
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                lock (handled)
+                {
+                    handled.Add($"{msgId}: {BitConverter.ToString(payload)}");
+                }
+                return payload;
+            }), new RpcBufferOptions { BufferCapacity = Capacity, Dispatch = RpcDispatch.Ordered }));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            // Headers of 40 bytes, as a later version might send, with the hint and without it
+            foreach (var hint in new byte[] { 1, 0 })
+            {
+                WritePacket(toOwner, Packet(new PacketHeader
+                {
+                    HeaderLength = 40,
+                    Type = MessageType.RpcRequest,
+                    PayloadSize = 2,
+                    MsgId = 7UL + hint,
+                    PacketLength = 2,
+                }, new byte[] { hint, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 5, 6 }));
+            }
+            PacketHeader reply, more;
+            TryReadPacket(fromOwner, 3000, out reply);
+
+            Assert.AreEqual(
+                "handled 8: 05-06, 7: 05-06; answered 7, and nothing more True",
+                $"handled {string.Join(", ", handled)}; answered {reply.ResponseId}, and nothing more {!TryReadPacket(fromOwner, 300, out more)}");
+        }
+
+        [TestMethod]
+        public void HintOfTheFirstPacket_IsTheMessages()
+        {
+            var handled = new List<string>();
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                lock (handled)
+                {
+                    handled.Add($"{msgId}: {BitConverter.ToString(payload)}");
+                }
+                return payload;
+            }), new RpcBufferOptions { BufferCapacity = Capacity, Dispatch = RpcDispatch.Ordered }));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            // Two packets each: the hint in the first only, and in the second only
+            foreach (var first in new byte[] { 1, 0 })
+            {
+                for (int packet = 0; packet < 2; packet++)
+                {
+                    WritePacket(toOwner, Packet(new PacketHeader
+                    {
+                        HeaderLength = 36,
+                        Type = MessageType.RpcRequest,
+                        PayloadSize = 2,
+                        MsgId = 7UL + first,
+                        PayloadOffset = packet,
+                        PacketLength = 1,
+                    }, new byte[] { (byte)(packet == 0 ? first : 1 - first), 0, 0, 0, (byte)(5 + packet) }));
+                }
+            }
+            PacketHeader reply, more;
+            TryReadPacket(fromOwner, 3000, out reply);
+
+            Assert.AreEqual(
+                "handled 8: 05-06, 7: 05-06; answered 7, and nothing more True",
+                $"handled {string.Join(", ", handled)}; answered {reply.ResponseId}, and nothing more {!TryReadPacket(fromOwner, 300, out more)}");
+        }
+
+        [TestMethod]
         public void HintOnAResponse_IsIgnored()
         {
             var owner = Own(new RpcBuffer(name, bufferCapacity: Capacity));
@@ -587,39 +706,6 @@ namespace SharedMemoryTests
             Assert.AreEqual(
                 "20 03 01 00 00 00 00 00 <MsgId> 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; handled 0",
                 $"{Hex(reply)}; handled {handled}");
-        }
-
-        [TestMethod]
-        public void Reset_ZeroesThePostCounters()
-        {
-            var owner = Own(new RpcBuffer(name, (msgId, payload) => { }, bufferCapacity: Capacity));
-            var opener = Own(new RpcBuffer(name));
-            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
-
-            opener.Post(new byte[] { 1 });
-            owner.Post(new byte[] { 1 });
-            WritePacket(toOwner, Packet(MessageType.RpcResponse, 91, TopBit | 5, new byte[] { 2 }, 1, 1));
-            WaitUntil(() => owner.Statistics.PostsReceived == 1 && owner.Statistics.IgnoredReplies == 1, 5000);
-            Func<string> counts = () => $"sent {owner.Statistics.PostsSent}, received {owner.Statistics.PostsReceived}, ignored {owner.Statistics.IgnoredReplies}";
-            var before = counts();
-            owner.Statistics.Reset();
-
-            Assert.AreEqual("sent 1, received 1, ignored 1; after Reset: sent 0, received 0, ignored 0", $"{before}; after Reset: {counts()}");
-        }
-
-        /// <summary>
-        /// A request of one packet with a 36-byte header, whose last four bytes are <paramref name="hints"/>.
-        /// </summary>
-        static byte[] PostPacket(ulong msgId, int hints, byte[] payload)
-        {
-            return Packet(new PacketHeader
-            {
-                HeaderLength = 36,
-                Type = MessageType.RpcRequest,
-                PayloadSize = payload.Length,
-                MsgId = msgId,
-                PacketLength = payload.Length,
-            }, BitConverter.GetBytes(hints).Concat(payload).ToArray());
         }
 
         /// <summary>

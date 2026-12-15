@@ -25,7 +25,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -367,7 +366,7 @@ namespace SharedMemoryTests
                 {
                     Fill(fromOpener);
                     WritePacket(toOpener, Packet(MessageType.RpcRequest, 5, 0, new[] { payload }, 1, 1));
-                    var replying = ends == "no room" || WaitUntil(() => opener.HasTriedToWrite, 5000);
+                    var replying = ends == "no room" || WaitUntil(() => HasTriedToWrite(opener), 5000);
                     if (ends == "disposed")
                     {
                         opener.Dispose();
@@ -871,16 +870,6 @@ namespace SharedMemoryTests
             }
 
             public List<string> Replies { get; } = new List<string>();
-
-            // Whether a send has come as far as its first packet, past every look at the channel but those of its wait for room
-            public bool HasTriedToWrite
-            {
-                get
-                {
-                    var started = typeof(RpcStatistics).GetProperty("StartWaitWriteTimestamp", BindingFlags.Instance | BindingFlags.NonPublic);
-                    return (DateTime)started.GetValue(Statistics, null) != default(DateTime);
-                }
-            }
 
 #pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
