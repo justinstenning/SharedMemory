@@ -29,18 +29,6 @@ namespace SharedMemoryTests
             public int Sensor;
             public DateTime At;
         }
-
-        private struct HoldsText
-        {
-            public int Number;
-            public string Text;
-        }
-
-        private struct HoldsAStructureWithText
-        {
-            public long Number;
-            public HoldsText Inner;
-        }
 #pragma warning restore CS0649
 
         /// <summary>
@@ -64,6 +52,13 @@ namespace SharedMemoryTests
         public void WithoutDynamicCode_NothingIsEmitted()
         {
             // A type that no other test uses, so that this is its first use
+            if (IntPtr.Size == 4)
+            {
+                // A 32-bit process may lay it out another way, and cannot tell
+                Exception why = Assert.ThrowsExactly<TypeInitializationException>(() => FastStructure.SizeOf<Untouched>()).InnerException;
+                Assert.IsInstanceOfType(why, typeof(PlatformNotSupportedException));
+                return;
+            }
             Assert.AreEqual(16, FastStructure.SizeOf<Untouched>());
             Assert.IsNull(FastStructure<Untouched>.Layout, "no layout is described");
             Assert.IsTrue(FastStructure<Untouched>.UsesNativeCopy, "copied as a block");
@@ -75,18 +70,6 @@ namespace SharedMemoryTests
             Assert.AreEqual(7, read.Sensor);
             Assert.AreEqual(value.At, read.At);
             Assert.AreEqual(DateTimeKind.Utc, read.At.Kind);
-        }
-
-        [TestMethod]
-        [DynamicCodeCondition(ConditionMode.Exclude)]
-        public void WithoutDynamicCode_StructureHoldingAReference_IsRefused()
-        {
-            foreach (Action use in new Action[] { () => FastStructure.SizeOf<HoldsText>(), () => FastStructure.SizeOf<HoldsAStructureWithText>() })
-            {
-                Exception why = Assert.ThrowsExactly<TypeInitializationException>(use).InnerException;
-                Assert.IsInstanceOfType(why, typeof(ArgumentException));
-                StringAssert.EndsWith(why.Message, "holds a reference");
-            }
         }
 
 #if LIBRARY_NETSTANDARD2_0

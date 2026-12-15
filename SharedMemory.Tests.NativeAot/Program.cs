@@ -465,11 +465,13 @@ namespace SharedMemoryTests.NativeAot
         }
 
         /// <summary>
-        /// An RpcBuffer whose SendMessage runs code of its own, as a subclass may.
+        /// An RpcBuffer whose SendMessage runs code of its own, before the base call and after the response, as a subclass may.
         /// </summary>
         private sealed class CountingRpcBuffer : RpcBuffer
         {
             public int Sent;
+            public bool ContinuedOnPool;
+            public readonly ManualResetEventSlim Attached = new ManualResetEventSlim();
 
             public CountingRpcBuffer(string name) : base(name)
             {
@@ -478,20 +480,34 @@ namespace SharedMemoryTests.NativeAot
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default)
             {
                 Interlocked.Increment(ref Sent);
-                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
+                Task<RpcResponse> continued = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken).ContinueWith(sent =>
+                {
+                    ContinuedOnPool = Thread.CurrentThread.IsThreadPoolThread;
+                    return sent.Result;
+                }, TaskContinuationOptions.ExecuteSynchronously);
+                Attached.Set();
+                return continued;
             }
         }
 
         private static void RpcBufferSubclass()
         {
             string name = prefix + "-rpc-counting";
-            using (var owner = new RpcBuffer(name, Sum))
-            using (var opener = new CountingRpcBuffer(name))
+            CountingRpcBuffer opener = null;
+            // The answer waits until the subclass's code is attached to it
+            using (var owner = new RpcBuffer(name, (id, payload) =>
+            {
+                opener.Attached.Wait(5000);
+                return Sum(id, payload);
+            }))
+            using (opener = new CountingRpcBuffer(name))
             {
                 RpcResponse response = opener.RemoteRequest(new byte[] { 20, 22 }, 5000);
                 Expect(response.Success, "RemoteRequest got no answer");
                 Same(BitConverter.ToInt32(response.Data, 0), 42, "RemoteRequest");
                 Same(opener.Sent, 1, "calls of the override");
+                // The read thread, which takes every response, is for the library's own code only
+                Expect(opener.ContinuedOnPool, "the override's code after the response ran on the read thread");
             }
         }
 
