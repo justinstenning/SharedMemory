@@ -428,7 +428,8 @@ namespace SharedMemoryTests
             {
                 WritePacket(toOwner, Packet(MessageType.RpcRequest, id, 0, new byte[] { 1 }, 1, 1));
             }
-            var arrived = WaitUntil(() => owner.Statistics.RequestsReceived >= 11 && startedCount() == 1, 5000);
+            var arrived = WaitUntil(() => owner.Statistics.RequestsReceived >= 11 && startedCount() == 1 &&
+                Volatile.Read(ref owner.queuedRequests) == 10, 5000); // a request is counted just before it is queued
             int queuedBefore = Volatile.Read(ref owner.queuedRequests), runningBefore = Volatile.Read(ref owner.runningHandlers);
 
             owner.Dispose();

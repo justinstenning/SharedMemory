@@ -552,6 +552,7 @@ namespace SharedMemoryTests
                 var opener = Own(new RpcBuffer(channel));
 
                 var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+                WaitUntil(() => owner.Statistics.ErrorsSent == 1, 5000); // counted just after the error is written
 
                 var kept = prefix + string.Concat(Enumerable.Repeat(c.Item2, c.Item3));
                 int bytes = Encoding.UTF8.GetByteCount(kept);
@@ -785,6 +786,7 @@ namespace SharedMemoryTests
                 var opener = Own(new RpcBuffer(channel));
 
                 var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+                WaitUntil(() => owner.Statistics.ErrorsSent == 1, 5000); // counted just after the error is written
                 outcomes.Add($"{detail}: the override saw {owner.Errors} errors, errors sent {owner.Statistics.ErrorsSent}; the caller: {DescribeError(response)}");
             }
 
