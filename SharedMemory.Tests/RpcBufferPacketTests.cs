@@ -464,7 +464,7 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// Shows the tables that RpcBuffer keeps protected: requests waiting for a response, and requests still arriving.
+        /// Shows which requests are still arriving, from the table that RpcBuffer keeps protected.
         /// </summary>
         class RpcBufferProbe : RpcBuffer
         {
@@ -478,9 +478,9 @@ namespace SharedMemoryTests
             {
             }
 
-            public int PendingRequests { get { return Requests.Count; } }
+            public int PendingRequests { get { return Statistics.PendingRequests; } }
 
-            public int PartialRequests { get { return IncomingRequests.Count; } }
+            public int PartialRequests { get { return Statistics.PartialRequests; } }
 
             public bool HasPartialRequest(ulong msgId)
             {

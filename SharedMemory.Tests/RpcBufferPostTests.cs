@@ -89,7 +89,7 @@ namespace SharedMemoryTests
                         owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], Task<byte[]>>)(async (id, payload) => { await Task.Yield(); Volatile.Write(ref received, payload); return payload; }), options));
                         break;
                 }
-                var opener = Own(new PendingProbe(channel));
+                var opener = Own(new RpcBuffer(channel));
 
                 // Three packets
                 var message = Pattern(2 * PacketPayload + 5, 3);
@@ -97,7 +97,7 @@ namespace SharedMemoryTests
                 var handled = WaitUntil(() => Volatile.Read(ref received) != null, 5000);
 
                 outcomes.Add($"{shape}: posted {posted}, handled {handled}, intact {received != null && received.SequenceEqual(message)}; " +
-                    $"pending {opener.Pending}, posts sent {opener.Statistics.PostsSent}, requests sent {opener.Statistics.RequestsSent}; " +
+                    $"pending {opener.Statistics.PendingRequests}, posts sent {opener.Statistics.PostsSent}, requests sent {opener.Statistics.RequestsSent}; " +
                     $"posts received {owner.Statistics.PostsReceived}, requests received {owner.Statistics.RequestsReceived}");
                 expected.Add($"{shape}: posted True, handled True, intact True; pending 0, posts sent 1, requests sent 1; posts received 1, requests received 1");
             }
@@ -691,19 +691,6 @@ namespace SharedMemoryTests
                 Thread.Sleep(10);
             }
             return true;
-        }
-
-        /// <summary>
-        /// Shows how many requests wait for a response.
-        /// </summary>
-        class PendingProbe : RpcBuffer
-        {
-            public PendingProbe(string name)
-                : base(name)
-            {
-            }
-
-            public int Pending { get { return Requests.Count; } }
         }
 
         /// <summary>

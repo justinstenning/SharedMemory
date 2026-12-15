@@ -120,11 +120,11 @@ namespace SharedMemoryTests
         public void RPC_MalformedPacket_DoesNotStopTheReadThread()
         {
             var handled = new ConcurrentQueue<ulong>();
-            var owner = Own(new RpcBufferProbe(name, (msgId, payload) =>
+            var owner = Own(new RpcBuffer(name, (msgId, payload) =>
             {
                 handled.Enqueue(msgId);
                 return new byte[] { 1 };
-            }, Capacity, 10));
+            }, bufferCapacity: Capacity));
             var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
             var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
 
@@ -142,7 +142,7 @@ namespace SharedMemoryTests
             var answered = TryReadPacket(fromOwner, 3000, out reply);
             Assert.AreEqual(
                 "answered True, a response to 8, handled 8, partial messages 0",
-                $"answered {answered}, a {reply.Type} to {reply.ResponseId}, handled {string.Join(",", handled)}, partial messages {owner.PartialRequests}"
+                $"answered {answered}, a {reply.Type} to {reply.ResponseId}, handled {string.Join(",", handled)}, partial messages {owner.Statistics.PartialRequests}"
                     .Replace("RpcResponse", "response"));
         }
 
@@ -423,19 +423,6 @@ namespace SharedMemoryTests
                 Attached.Set();
                 return continued;
             }
-        }
-
-        /// <summary>
-        /// Shows the table of incoming requests still missing packets, which RpcBuffer keeps protected.
-        /// </summary>
-        class RpcBufferProbe : RpcBuffer
-        {
-            public RpcBufferProbe(string name, Func<ulong, byte[], byte[]> handler, int bufferCapacity, int bufferNodeCount)
-                : base(name, handler, bufferCapacity, bufferNodeCount: bufferNodeCount)
-            {
-            }
-
-            public int PartialRequests { get { return IncomingRequests.Count; } }
         }
     }
 }
