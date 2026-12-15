@@ -1975,6 +1975,12 @@ namespace SharedMemory
         // message this end sends passes here once, whatever sends it. Returns what WritePackets does
         RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
         {
+            // Given up before the write is tried, so MessageSent is not told of it
+            if (Disposed || WriteBuffer?.ShuttingDown != false)
+            {
+                return RpcResponseStatus.Closed;
+            }
+
             var sent = RpcResponseStatus.Failed; // if writing it throws
             var isPost = (hints & RpcPacketHeader.NoReply) != 0;
             try

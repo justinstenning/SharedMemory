@@ -191,6 +191,52 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void MessageSent_IsNotCalled_ForAReplyGivenUpBeforeItsWrite()
+        {
+            // The opener's handler ends after the opener is disposed, or after the owner closed the channel
+            var outcomes = new List<string>();
+            foreach (var closed in new[] { "opener disposed", "owner disposed" })
+            foreach (var reply in new[] { "response", "error", "error with detail" })
+            {
+                var channel = name + "-" + closed.Replace(' ', '-') + "-" + reply.Replace(' ', '-');
+                var seen = new MessageLog();
+                using (var started = new ManualResetEventSlim())
+                using (var release = new ManualResetEventSlim())
+                {
+                    var owner = Own(new RpcBuffer(channel, new RpcBufferOptions { BufferCapacity = Capacity }));
+                    var opener = Own(new RpcBuffer(channel, (Func<ulong, byte[], byte[]>)((id, payload) =>
+                    {
+                        started.Set();
+                        release.Wait(20000);
+                        if (reply != "response")
+                        {
+                            throw new InvalidOperationException("boom");
+                        }
+                        return payload;
+                    }), new RpcBufferOptions { ErrorDetail = reply == "error with detail" ? RpcErrorDetail.Message : RpcErrorDetail.None, MessageSent = seen.Add }));
+
+                    owner.Post(new byte[] { 1 });
+                    var request = owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 20000);
+                    var running = WaitUntil(() => opener.Statistics.RunningHandlers == 2, 5000);
+                    (closed == "opener disposed" ? opener : owner).Dispose();
+                    release.Set();
+                    WaitUntil(() => opener.Statistics.RunningHandlers == 0, 5000);
+                    Thread.Sleep(100); // for a call that should not come
+                    outcomes.Add($"{closed}, {reply}: running {running}, calls {seen.Count}");
+                }
+            }
+
+            Assert.AreEqual(
+                "opener disposed, response: running True, calls 0\n" +
+                "opener disposed, error: running True, calls 0\n" +
+                "opener disposed, error with detail: running True, calls 0\n" +
+                "owner disposed, response: running True, calls 0\n" +
+                "owner disposed, error: running True, calls 0\n" +
+                "owner disposed, error with detail: running True, calls 0",
+                string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
         public void MessageSent_ThatThrows_BreaksNothing()
         {
             int calls = 0;
