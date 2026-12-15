@@ -77,6 +77,18 @@ namespace SharedMemory
         public int NodeBufferSize { get; private set; }
         
         /// <summary>
+        /// How many unread items this instance's writes have removed to make room, under
+        /// <see cref="CircularBufferFullMode.DropOldest"/>, since it was constructed.
+        /// </summary>
+        /// <remarks>The count is this instance's own: nothing is recorded in shared memory, so another instance of the same
+        /// buffer, in this process or another, does not see it. A reader that must notice a gap puts a sequence number in its
+        /// items. An empty item, which readers skip, is not counted.</remarks>
+        public long DroppedItemCount
+        {
+            get { return 0; }
+        }
+
+        /// <summary>
         /// Event signaled when data has been written if the reading index has caught up to the writing index
         /// </summary>
         /// <remarks>Obsolete. Null on Linux and macOS, where the named events are not <see cref="EventWaitHandle"/>s. The buffer waits on and signals its own
@@ -221,6 +233,34 @@ namespace SharedMemory
         /// posted item and before it looks at the item's size. Null outside tests.
         /// </summary>
         internal static Action<string> TryReadFoundAnItem;
+
+        /// <summary>
+        /// What a reservation tells <see cref="RingStepped"/>. A call for one node that finds it at its first look tells
+        /// nothing; a batch tells <see cref="TookBatch"/> whenever it takes its nodes.
+        /// </summary>
+        internal enum RingStep
+        {
+            // A look found no free node to write, or nothing to read
+            FoundNothing,
+            // The call is about to wait for the buffer's event, having spun as often as it may
+            Waiting,
+            // A batch moved the node header's WriteStart or ReadStart, once
+            TookBatch,
+            // A write took the oldest item and returned its node unread
+            Dropped,
+            // A batch set the buffer's event as it was committed or released
+            SetEvent,
+        }
+
+        /// <summary>
+        /// For tests: called with the buffer's name at each <see cref="RingStep"/> of a reservation. Null outside tests.
+        /// </summary>
+        internal static Action<string, RingStep> RingStepped;
+
+        /// <summary>
+        /// For tests: the processors a call that may spin takes the machine to have. Null outside tests.
+        /// </summary>
+        internal static Func<int> RingProcessorCount;
 
         // The fit limit of a reservation that takes whatever item comes: today's calls, and the TryRead calls that take any size
         private const int AnySize = int.MaxValue;
@@ -2794,6 +2834,98 @@ namespace SharedMemory
             Node* node = this[index];
             if (EndClaim(index, stamp))
                 ReturnAndExit(node);
+        }
+
+        /// <summary>
+        /// Reserves up to <paramref name="maxCount"/> free nodes in one step, at least one, for the caller to write an item into
+        /// each, in place.
+        /// </summary>
+        /// <param name="maxCount">The most nodes to reserve, from 1 to <see cref="NodeCount"/> - 1.</param>
+        /// <param name="batch">The nodes, for <see cref="CircularBufferStatus.Ok"/>: <see cref="CircularBufferWriteBatch.Count"/>
+        /// of them, which is the free nodes there were when that is fewer than <paramref name="maxCount"/>. Write an item into
+        /// each, give each its length with <see cref="CircularBufferWriteBatch.SetLength"/>, then call
+        /// <see cref="CircularBufferWriteBatch.Commit"/> or <see cref="CircularBufferWriteBatch.Abort"/>. Otherwise a batch that
+        /// was never made.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds. The call waits for the first free node only, never for <paramref name="maxCount"/>
+        /// of them.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the nodes reserved; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxCount"/> is below 1 or over
+        /// <see cref="NodeCount"/> - 1. -or- <paramref name="timeout"/> is below zero and not <c>Timeout.InfiniteTimeSpan</c>, or
+        /// over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was reserved.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The nodes are reserved together, and <see cref="CircularBufferWriteBatch.Commit"/> makes the items available
+        /// in order and wakes a waiting reader once, where as many single writes reserve one by one and may each wake a
+        /// reader. A second reader that is waiting finds its item when it next looks, within about 10 ms.</para>
+        /// <para>Finish every batch, with <see cref="CircularBufferWriteBatch.Commit"/>,
+        /// <see cref="CircularBufferWriteBatch.Abort"/> or <see cref="CircularBufferWriteBatch.Dispose"/>. Until then its nodes
+        /// are the batch's, as a node is a claim's: see
+        /// <see cref="TryClaimForWriting(out CircularBufferWriteClaim, TimeSpan, CancellationToken)"/>, whose remarks on
+        /// <see cref="SharedBuffer.Close"/> and on an aborted claim hold for a batch too. An item that is never given a length
+        /// is left empty, and readers skip it.</para>
+        /// <para>A batch meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
+        /// does: a call that has looked at the buffer and is paused before it takes its nodes, while the others go exactly once
+        /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. Where a single call then
+        /// holds one node it should not, a batch may hold up to <paramref name="maxCount"/>.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimBatchForWriting(int maxCount, out CircularBufferWriteBatch batch, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Takes up to <paramref name="maxCount"/> items in one step, at least one, for the caller to read in place.
+        /// </summary>
+        /// <param name="maxCount">The most items to take, from 1 to <see cref="NodeCount"/> - 1.</param>
+        /// <param name="batch">The items, for <see cref="CircularBufferStatus.Ok"/>: <see cref="CircularBufferReadBatch.Count"/>
+        /// of them, in the order they were written. Read each where it lies, then call
+        /// <see cref="CircularBufferReadBatch.Release"/>. Otherwise a batch that was never made.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds. The call waits for the first item only, never for <paramref name="maxCount"/> of
+        /// them.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the items taken, which are then gone from the buffer;
+        /// <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited. Never <see cref="CircularBufferStatus.TooSmall"/>: a batch takes items
+        /// of any size.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxCount"/> is below 1 or over
+        /// <see cref="NodeCount"/> - 1. -or- <paramref name="timeout"/> is below zero and not <c>Timeout.InfiniteTimeSpan</c>, or
+        /// over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was taken, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The batch holds the items that were there when the call looked, up to <paramref name="maxCount"/>, and stops
+        /// before an empty item, which the next call skips. So every item in a batch has at least one byte.
+        /// <see cref="CircularBufferReadBatch.Release"/> returns the nodes together and wakes a waiting writer once.</para>
+        /// <para>Finish every batch, with <see cref="CircularBufferReadBatch.Release"/> or
+        /// <see cref="CircularBufferReadBatch.Dispose"/>. Until then its nodes are the batch's, as a node is a claim's: see
+        /// <see cref="TryClaimForReading(out CircularBufferReadClaim, TimeSpan, CancellationToken)"/>, whose remarks on
+        /// <see cref="SharedBuffer.Close"/> hold for a batch too. The items cannot be put back for another reader.</para>
+        /// <para>A batch meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
+        /// does: a call that has looked at the buffer and is paused before it takes its items, while the others go exactly once
+        /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. A batch may then hold up
+        /// to <paramref name="maxCount"/> nodes that no writer has finished, and gives what each holds, which can be nothing:
+        /// <see cref="CircularBufferReadBatch.GetLength"/> is then 0.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimBatchForReading(int maxCount, out CircularBufferReadBatch batch, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
         }
 
         // The claims' exceptions, built out of line as the Try calls' are

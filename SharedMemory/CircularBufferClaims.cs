@@ -237,5 +237,209 @@ namespace SharedMemory
             Release();
         }
     }
+
+    /// <summary>
+    /// Nodes of a <see cref="CircularBuffer"/> reserved for writing in one step, from
+    /// <see cref="CircularBuffer.TryClaimBatchForWriting(int, out CircularBufferWriteBatch, TimeSpan, System.Threading.CancellationToken)"/>.
+    /// Write an item into each node, give each its length with <see cref="SetLength"/>, then call <see cref="Commit"/> or
+    /// <see cref="Abort"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>Finish every batch. One that is never finished keeps its nodes, so that once the buffer comes round to them
+    /// writers find no room, and keeps the buffer's memory mapped for the life of the process. Where the language allows
+    /// it (C# 8 and later), put the batch in a <c>using</c> statement; otherwise call <see cref="Dispose"/> in a
+    /// <c>finally</c> block.</para>
+    /// <para>The batch keeps the buffer's memory mapped until it is finished, also after <see cref="SharedBuffer.Close"/>,
+    /// which returns at once: the nodes' bytes stay valid, and <see cref="Commit"/> still makes the items available to the
+    /// other instances.</para>
+    /// <para>A batch can be copied, and its copies are the same batch: it finishes once, whichever copy finishes it. Once
+    /// it is finished the nodes' bytes belong to the next writers, and must not be used.</para>
+    /// </remarks>
+    public readonly ref struct CircularBufferWriteBatch
+    {
+        /// <summary>
+        /// How many nodes the batch holds, at least 1: its items are 0 to <see cref="Count"/> - 1. 0 for a batch that was
+        /// never made.
+        /// </summary>
+        public int Count
+        {
+            get { throw new NotImplementedException(); }
+        }
+
+        /// <summary>
+        /// Each node's size in bytes, <see cref="CircularBuffer.NodeBufferSize"/>: the most an item can hold. 0 for a batch
+        /// that was never made.
+        /// </summary>
+        public int Capacity
+        {
+            get { throw new NotImplementedException(); }
+        }
+
+        /// <summary>
+        /// Where the bytes of item <paramref name="index"/> start. <see cref="Capacity"/> bytes from there are the batch's to
+        /// write. The items need not lie next to each other in memory.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
+        public IntPtr GetPointer(int index)
+        {
+            throw new NotImplementedException();
+        }
+
+#if SPANS
+        /// <summary>
+        /// The bytes of item <paramref name="index"/>'s node, <see cref="Capacity"/> of them, for the item to be written into.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
+        /// <remarks>A span taken before the batch is finished must not be used after it.</remarks>
+        public Span<byte> GetSpan(int index)
+        {
+            throw new NotImplementedException();
+        }
+#endif
+
+        /// <summary>
+        /// Says how many bytes item <paramref name="index"/> holds: the first <paramref name="length"/> bytes of its node. An
+        /// item that is never given a length is empty, and readers skip it. A later call for the same item replaces the
+        /// length.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <param name="length">The item's size in bytes, from 0 to <see cref="Capacity"/>.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.
+        /// -or- <paramref name="length"/> is below 0 or over <see cref="Capacity"/>.</exception>
+        public void SetLength(int index, int length)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Makes every item available to readers, in order, each with the length <see cref="SetLength"/> gave it, and
+        /// finishes the batch. A waiting reader is woken at most once, however many items the batch holds; a subclass that
+        /// overrides <c>PostNode</c> is given each node in turn, and may wake a reader for each.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The batch is already finished, through this value or a copy of it, or
+        /// was never made. Nothing is written. Or the buffer is damaged: an index in its node header is outside the node
+        /// list.</exception>
+        public void Commit()
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Gives every node up without writing an item, and finishes the batch. Does nothing if the batch is already
+        /// finished or was never made.
+        /// </summary>
+        /// <remarks>The nodes cannot be taken back out of the buffer's order, so each is left as an empty item. Readers skip
+        /// an empty item; a reader using a version before 2.4.0 returns 0 for one.</remarks>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the
+        /// node list.</exception>
+        public void Abort()
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// <see cref="Abort"/>, unless the batch is already finished: after <see cref="Commit"/> it does nothing.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the
+        /// node list.</exception>
+        public void Dispose()
+        {
+            throw new NotImplementedException();
+        }
+    }
+
+    /// <summary>
+    /// Items of a <see cref="CircularBuffer"/> taken for reading in one step, from
+    /// <see cref="CircularBuffer.TryClaimBatchForReading(int, out CircularBufferReadBatch, TimeSpan, System.Threading.CancellationToken)"/>.
+    /// Read the items where they lie, then call <see cref="Release"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>Finish every batch. One that is never released keeps its nodes, so that writers run out of room once the
+    /// buffer comes round to them, and keeps the buffer's memory mapped for the life of the process. Where the language
+    /// allows it (C# 8 and later), put the batch in a <c>using</c> statement; otherwise call <see cref="Dispose"/> in a
+    /// <c>finally</c> block.</para>
+    /// <para>The items are gone from the buffer once they are taken: no other reader gets them, and they cannot be put
+    /// back.</para>
+    /// <para>The batch keeps the buffer's memory mapped until it is released, also after <see cref="SharedBuffer.Close"/>,
+    /// which returns at once: the items' bytes stay readable.</para>
+    /// <para>A batch can be copied, and its copies are the same batch. Once it is released the nodes' bytes belong to the
+    /// next writers, and must not be used.</para>
+    /// </remarks>
+    public readonly ref struct CircularBufferReadBatch
+    {
+        /// <summary>
+        /// How many items the batch holds, at least 1: its items are 0 to <see cref="Count"/> - 1, in the order they were
+        /// written. 0 for a batch that was never made.
+        /// </summary>
+        public int Count
+        {
+            get { throw new NotImplementedException(); }
+        }
+
+        /// <summary>
+        /// The size of item <paramref name="index"/> in bytes, at least 1. It is read from the item when asked for; see the
+        /// remarks of <see cref="CircularBuffer.TryClaimBatchForReading"/> for the one case where it can be 0.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
+        public int GetLength(int index)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Where the bytes of item <paramref name="index"/> start. <see cref="GetLength"/> bytes from there are the item. The
+        /// items need not lie next to each other in memory.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
+        public IntPtr GetPointer(int index)
+        {
+            throw new NotImplementedException();
+        }
+
+#if SPANS
+        /// <summary>
+        /// The bytes of item <paramref name="index"/>, <see cref="GetLength"/> of them.
+        /// </summary>
+        /// <param name="index">The item, from 0 to <see cref="Count"/> - 1.</param>
+        /// <exception cref="InvalidOperationException">The batch is finished, or was never made.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
+        /// <remarks>A span taken before the batch is released must not be used after it.</remarks>
+        public ReadOnlySpan<byte> GetSpan(int index)
+        {
+            throw new NotImplementedException();
+        }
+#endif
+
+        /// <summary>
+        /// Returns every node for writing, and finishes the batch. A waiting writer is woken at most once; a subclass that
+        /// overrides <c>ReturnNode</c> is given each node in turn, and may wake a writer for each. Does nothing if the batch
+        /// is already finished or was never made.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the
+        /// node list.</exception>
+        public void Release()
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// <see cref="Release"/>, unless the batch is already finished.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the
+        /// node list.</exception>
+        public void Dispose()
+        {
+            throw new NotImplementedException();
+        }
+    }
 }
 #endif
