@@ -310,19 +310,26 @@ namespace SharedMemoryTests
             var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
             Fill(fromOwner);
 
-            // Another send holds the channel for most of the post's time, and there is no room after it either. Were each wait
-            // given the whole timeout, the post would take about 3.5 s
-            var sending = Task.Factory.StartNew(() => owner.Post(new byte[] { 1 }, 1500), TaskCreationOptions.LongRunning);
+            // Another send holds the channel for 2.5 s. One post's time ends meanwhile. The next has the channel for the end of
+            // its time, and there is no room: were each wait given the whole timeout, it would take about 4.5 s
+            var sending = Task.Factory.StartNew(() => owner.Post(new byte[] { 1 }, 2500), TaskCreationOptions.LongRunning);
             var holds = WaitUntil(() => HasTriedToWrite(owner), 1000);
             var first = LastWriteStarted(owner);
-            var watch = Stopwatch.StartNew();
-            var posted = owner.Post(new byte[] { 1 }, 2000);
-            var took = watch.ElapsedMilliseconds;
+            var outcomes = new List<string>();
+            var times = new List<long>();
+            foreach (var timeout in new[] { 400, 2500 })
+            {
+                var watch = Stopwatch.StartNew();
+                var posted = owner.Post(new byte[] { 1 }, timeout);
+                times.Add(watch.ElapsedMilliseconds);
+                outcomes.Add($"posted {posted}, had the channel {HasTriedToWrite(owner, first)}, the other still sending {!sending.IsCompleted}, within its timeout {times.Last() >= timeout - 50 && times.Last() < timeout + 1000}");
+            }
 
             Assert.AreEqual(
-                "another send waits True; posted False, after it had the channel True, within its timeout True; the other False",
-                $"another send waits {holds}; posted {posted}, after it had the channel {HasTriedToWrite(owner, first)}, within its timeout {took >= 1900 && took < 3000}; the other {sending.Result}",
-                $"took {took} ms");
+                "another send waits True; posted False, had the channel False, the other still sending True, within its timeout True; " +
+                "posted False, had the channel True, the other still sending False, within its timeout True",
+                $"another send waits {holds}; {string.Join("; ", outcomes)}",
+                $"took {string.Join(" and ", times)} ms");
         }
 
         [TestMethod]

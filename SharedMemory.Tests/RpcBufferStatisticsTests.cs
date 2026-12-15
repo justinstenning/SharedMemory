@@ -144,10 +144,23 @@ namespace SharedMemoryTests
             calling.Wait(5000);
             var afterSending = owner.Statistics.PendingRequests;
 
+            // Another waits for a post that has the channel: its thread is blocked
+            before = LastWriteStarted(owner);
+            posting = Task.Factory.StartNew(() => owner.Post(new byte[] { 1 }, 20000), TaskCreationOptions.LongRunning);
+            WaitUntil(() => HasTriedToWrite(owner, before), 5000);
+            before = LastWriteStarted(owner);
+            var second = new Thread(() => owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 20000));
+            second.Start();
+            var secondWaits = WaitUntil(() => owner.Statistics.PendingRequests == 2 && (second.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, 5000) &&
+                !HasTriedToWrite(owner, before);
+            fromOwner.Read(junk, 0, 1000);
+            fromOwner.Read(junk, 0, 1000);
+            second.Join(5000);
+
             Assert.AreEqual(
-                "a post waits for room True: pending 0, then posted True: pending 0; a request waits for room True: pending 1, then sent: pending 1",
+                "a post waits for room True: pending 0, then posted True: pending 0; a request waits for room True: pending 1, then sent: pending 1; another waits for a post, counted too, True; pending 2",
                 $"a post waits for room {postWaits}: pending {whilePosting}, then posted {posted}: pending {afterPost}; " +
-                $"a request waits for room {requestWaits}: pending {whileSending}, then sent: pending {afterSending}");
+                $"a request waits for room {requestWaits}: pending {whileSending}, then sent: pending {afterSending}; another waits for a post, counted too, {secondWaits}; pending {owner.Statistics.PendingRequests}");
         }
 
         [TestMethod]

@@ -210,7 +210,7 @@ namespace SharedMemoryTests
                 opener.Post(new byte[] { 1 });
                 opener.Post(new byte[] { 2 });
             }
-            var empty = WaitUntil(() => owner.Statistics.RequestsReceived == 80 && owner.CancellableHandlers == 0, 5000);
+            var empty = WaitUntil(() => owner.Statistics.PacketsRead == 80 && owner.Statistics.RequestsReceived == 80 && owner.CancellableHandlers == 0, 5000);
             var left = owner.CancellableHandlers;
 
             // The end of a handler does not cancel its token, nor does a Dispose after it
@@ -588,9 +588,10 @@ namespace SharedMemoryTests
                     replies += packet.ResponseId == 5 ? 1 : 0;
                 }
                 WaitUntil(() => owner.CancellableHandlers == 0, 5000);
+                var posted = post == null || (post.Wait(5000) && post.Result);
                 lock (told)
                 {
-                    outcomes.Add($"{waitsFor}, {reply}: waiting {waiting}, cancelled {cancelled}, replies {replies}; told {string.Join(", ", told.Where(t => !t.StartsWith("RpcRequest")))}; the post sent {post?.Result ?? true}");
+                    outcomes.Add($"{waitsFor}, {reply}: waiting {waiting}, cancelled {cancelled}, replies {replies}; told {string.Join(", ", told.Where(t => !t.StartsWith("RpcRequest")))}; the post sent {posted}");
                 }
             }
 
@@ -667,7 +668,8 @@ namespace SharedMemoryTests
             }
             WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
             WritePacket(toOwner, CancelPacket(6, 5));
-            var arrived = WaitUntil(() => owner.Statistics.CancelsReceived == 1, 5000);
+            // The second packet counts as read once the cancel has been acted on
+            var arrived = WaitUntil(() => owner.Statistics.PacketsRead == 2 && owner.Statistics.CancelsReceived == 1, 5000);
             int early;
             lock (handled)
             {
