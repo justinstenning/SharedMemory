@@ -554,16 +554,12 @@ namespace SharedMemoryTests
 
                 // Past the check that a finished handler makes, so that only the send itself can hold the reply back
                 var sending = replying.Wait(5000);
-                Thread.Sleep(50); // for it to start its wait
+                Thread.Sleep(70); // for it to start its wait, whose 50 ms slices the cancel is to land inside
 
                 WritePacket(toOwner, CancelPacket(6, 5));
                 var cancelled = WaitUntil(() => token.IsCancellationRequested, 5000);
-                if (post == null)
-                {
-                    // The reply looks for the cancel every 50 ms, and would wait for room for 1 s
-                    WaitUntil(() => owner.CancellableHandlers == 0, 500);
-                }
 
+                // Room comes at once, while the reply is still in the wait that it was in when the cancel arrived
                 int replies = 0;
                 while (TryReadPacket(fromOwner, 300, out PacketHeader packet))
                 {

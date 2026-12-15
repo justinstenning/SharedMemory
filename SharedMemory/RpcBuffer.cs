@@ -931,9 +931,10 @@ namespace SharedMemory
             // a request twice does. They share it, since a cancel for the id is for them all. Used under the table's lock
             public int Requests;
 
-            // Whether the request's caller has stopped waiting, so that it needs no handler and no reply. The read thread sets
-            // it, before the thread pool cancels the token
-            public volatile bool CallerGone;
+            // Cancelled once the request's caller has stopped waiting, so that it needs no handler and no reply. The read thread
+            // cancels it, before the thread pool cancels the handler's token, and a reply that waits for room ends its wait on it.
+            // No program code sees it, so nothing runs inside its Cancel. With no timer it holds nothing to dispose of
+            public readonly CancellationTokenSource CallerGone = new CancellationTokenSource();
         }
 
         // The ids of this end's requests whose callers have stopped waiting and whose cancels are still to be sent, in order, and
@@ -1976,7 +1977,7 @@ namespace SharedMemory
         RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending, HandlerCancellation cancellation = null)
         {
             // Given up before the write is tried, so MessageSent is not told of it
-            if (Disposed || WriteBuffer?.ShuttingDown != false)
+            if (Disposed || ReadBuffer?.ShuttingDown != false || WriteBuffer?.ShuttingDown != false)
             {
                 return RpcResponseStatus.Closed;
             }
@@ -2094,7 +2095,7 @@ namespace SharedMemory
                     {
                         return RpcResponseStatus.Closed;
                     }
-                    if (cancellation != null && cancellation.CallerGone)
+                    if (CallerGone(cancellation))
                     {
                         return RpcResponseStatus.Cancelled;
                     }
@@ -2121,8 +2122,24 @@ namespace SharedMemory
                     {
                         var wait = waitsForCaller ? RemainingTimeout(timeout, sending) : RemainingTimeout(1000, waiting);
                         var lastSlice = wait >= 0 && wait <= roomWaitSliceMs;
-                        bytes = writeBuffer.Write(writePacket, lastSlice ? wait : roomWaitSliceMs);
-                        if (lastSlice || (cancellation != null && cancellation.CallerGone))
+                        var slice = lastSlice ? wait : roomWaitSliceMs;
+                        if (cancellation == null)
+                        {
+                            bytes = writeBuffer.Write(writePacket, slice);
+                        }
+                        else
+                        {
+                            try
+                            {
+                                // Looks at the token after each wait, before it takes a node
+                                writeBuffer.TryWrite((node, room) => WritePacket(node), out bytes, TimeSpan.FromMilliseconds(slice), cancellation.CallerGone.Token);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return RpcResponseStatus.Cancelled;
+                            }
+                        }
+                        if (lastSlice)
                         {
                             break;
                         }
@@ -2131,10 +2148,6 @@ namespace SharedMemory
                     if (bytes == 0)
                     {
                         // No room in time: fail the message rather than send the rest of it with a packet missing
-                        if (cancellation != null && cancellation.CallerGone)
-                        {
-                            return RpcResponseStatus.Cancelled;
-                        }
                         if (!Disposed && !writeBuffer.ShuttingDown)
                         {
                             Statistics.Timeout();
@@ -2547,7 +2560,7 @@ namespace SharedMemory
                     return;
                 }
             }
-            cancellation.CallerGone = true;
+            cancellation.CallerGone.Cancel();
             CancelHandler(cancellation);
         }
 
@@ -2687,7 +2700,7 @@ namespace SharedMemory
             var handlerToken = cancellation?.Token ?? CancellationToken.None;
             try
             {
-                if (cancellation != null && cancellation.CallerGone)
+                if (CallerGone(cancellation))
                 {
                     // Cancelled while it waited for its turn
                     return;
@@ -2783,10 +2796,15 @@ namespace SharedMemory
             return reply;
         }
 
+        static bool CallerGone(HandlerCancellation cancellation)
+        {
+            return cancellation != null && cancellation.CallerGone.IsCancellationRequested;
+        }
+
         // Whether the sender of a request waits for its response or error: not if it was posted, nor once its cancel has arrived
         static bool WantsReply(RpcRequest request, HandlerCancellation cancellation)
         {
-            return !request.NoReply && (cancellation == null || !cancellation.CallerGone);
+            return !request.NoReply && !CallerGone(cancellation);
         }
 #pragma warning restore CS0618
 
