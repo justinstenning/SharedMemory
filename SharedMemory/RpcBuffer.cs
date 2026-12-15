@@ -307,12 +307,53 @@ namespace SharedMemory
     }
 
     /// <summary>
+    /// Why a call ended as it did.
+    /// </summary>
+    public enum RpcResponseStatus
+    {
+        /// <summary>
+        /// The other end's handler ran and its response arrived.
+        /// </summary>
+        Ok = 0,
+        /// <summary>
+        /// The call failed and no reason was recorded: the reply arrived damaged, or the response was made with
+        /// <see cref="RpcResponse"/>'s public constructor.
+        /// </summary>
+        Failed = 1,
+        /// <summary>
+        /// The other end's handler threw.
+        /// </summary>
+        RemoteError = 2,
+        /// <summary>
+        /// The other end did not understand the message, which a later version of SharedMemory can send.
+        /// </summary>
+        NotUnderstood = 3,
+        /// <summary>
+        /// The request could not be sent, or no response came, within the call's timeout.
+        /// </summary>
+        TimedOut = 4,
+        /// <summary>
+        /// The call's cancellation token was cancelled.
+        /// </summary>
+        Cancelled = 5,
+        /// <summary>
+        /// The request was sent with a timeout of 0, so the call did not wait for its response.
+        /// </summary>
+        NotAwaited = 6,
+        /// <summary>
+        /// This RpcBuffer was disposed while the call waited, or the channel was already closed when the request was to be sent.
+        /// </summary>
+        Closed = 7,
+    }
+
+    /// <summary>
     /// Represents the result of a remote request.
     /// </summary>
     public class RpcResponse
     {
         /// <summary>
-        /// Constructs an RpcResponse
+        /// Constructs an RpcResponse, whose <see cref="Status"/> is <see cref="RpcResponseStatus.Ok"/> if
+        /// <paramref name="success"/> is true and <see cref="RpcResponseStatus.Failed"/> otherwise
         /// </summary>
         /// <param name="success">was it a success</param>
         /// <param name="data">the message data (if any)</param>
@@ -320,12 +361,25 @@ namespace SharedMemory
         {
             this.Success = success;
             this.Data = data;
+            this.Status = success ? RpcResponseStatus.Ok : RpcResponseStatus.Failed;
+        }
+
+        internal RpcResponse(RpcResponseStatus status, byte[] data)
+        {
+            this.Success = status == RpcResponseStatus.Ok;
+            this.Data = data;
+            this.Status = status;
         }
 
         /// <summary>
         /// If the request was successful
         /// </summary>
         public bool Success { get; }
+
+        /// <summary>
+        /// Why the call ended as it did. <see cref="RpcResponseStatus.Ok"/> exactly when <see cref="Success"/> is true.
+        /// </summary>
+        public RpcResponseStatus Status { get; }
 
         /// <summary>
         /// The returned result (if applicable)
@@ -1236,7 +1290,7 @@ namespace SharedMemory
         /// <param name="cancellationToken">A cancellation token</param>
         /// <returns>The response. Its <see cref="RpcResponse.Success"/> is false if the request could not be sent, no response came
         /// within <paramref name="timeoutMs"/>, the call was cancelled, the remote handler threw, the response arrived damaged, or
-        /// this instance was disposed while the request waited.</returns>
+        /// this instance was disposed while the request waited. Its <see cref="RpcResponse.Status"/> says which.</returns>
         /// <exception cref="ObjectDisposedException">Thrown if this object has been disposed</exception>
         /// <exception cref="InvalidOperationException">Thrown if the underlying buffers have been closed by the channel owner</exception>
         public RpcResponse RemoteRequest(byte[] args = null, int timeoutMs = defaultTimeoutMs, CancellationToken cancellationToken = default)
@@ -1261,7 +1315,7 @@ namespace SharedMemory
         /// <param name="cancellationToken">A cancellation token</param>
         /// <returns>A task for the response. Its <see cref="RpcResponse.Success"/> is false if the request could not be sent, no response came
         /// within <paramref name="timeoutMs"/>, the call was cancelled, the remote handler threw, the response arrived damaged, or
-        /// this instance was disposed while the request waited.
+        /// this instance was disposed while the request waited. Its <see cref="RpcResponse.Status"/> says which.
         /// The request is sent, waits for the send lock and for room included, before the task is returned. Code after an await
         /// of the task does not run on the thread that reads the buffer.</returns>
         /// <exception cref="ObjectDisposedException">Thrown if this object has been disposed</exception>
@@ -1304,9 +1358,11 @@ namespace SharedMemory
             }
 
             var success = false;
+            var sent = RpcResponseStatus.Failed;
             try
             {
-                success = WriteMessage(msgType, 0, msgId, payload, responseMsgId, timeout, sending);
+                sent = WriteMessage(msgType, 0, msgId, payload, responseMsgId, timeout, sending);
+                success = sent == RpcResponseStatus.Ok;
             }
             finally
             {
@@ -1336,7 +1392,9 @@ namespace SharedMemory
             }
             else
             {
-                RpcResponse rpcResponse = new RpcResponse(success, null);
+                // Ok for a response or an error that was sent. Otherwise why the message was not sent: no room or no send lock
+                // in time, or this instance disposed or the channel closed
+                RpcResponse rpcResponse = new RpcResponse(sent, null);
 
                 if (request != null)
                 {
@@ -1396,26 +1454,35 @@ namespace SharedMemory
 
             // NoResponse means that no response came: the request timed out, unless it was cancelled or did not wait
             // for its response (a timeout of 0). Removing it discards a late response. A response that won has
-            // removed its request already. This runs before the caller resumes, so the caller sees both
+            // removed its request already. This runs before the caller resumes, so the caller sees both. The timer and
+            // the cancellation complete the request with the one NoResponse, so which of them it was is worked out here
             if (ReferenceEquals(response, NoResponse))
             {
                 Requests.TryRemove(request.MsgId, out RpcRequest unanswered);
-                if (waitsForResponse && !cancellationToken.IsCancellationRequested)
+                if (!waitsForResponse)
                 {
-                    Statistics.Timeout();
+                    return new RpcResponse(RpcResponseStatus.NotAwaited, null);
                 }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new RpcResponse(RpcResponseStatus.Cancelled, null);
+                }
+                Statistics.Timeout();
+                return new RpcResponse(RpcResponseStatus.TimedOut, null);
             }
 
             return response;
         }
 
-        bool WriteMessage(MessageType msgType, ushort flags, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        // Writes a message's packets. Returns Ok once the whole message is in the channel; TimedOut if the send lock or room
+        // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it
+        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
         {
             // Dispose sets the property to null, and closes the buffer only under the send lock
             var writeBuffer = WriteBuffer;
             if (Disposed || writeBuffer == null)
             {
-                return false;
+                return RpcResponseStatus.Closed;
             }
 
             // A request waits for the send lock and for room up to the caller's timeout. A reply, or a request
@@ -1444,8 +1511,9 @@ namespace SharedMemory
                     if (!Disposed)
                     {
                         Statistics.Timeout();
+                        return RpcResponseStatus.TimedOut;
                     }
-                    return false;
+                    return RpcResponseStatus.Closed;
                 }
 
                 outerHeader = sendHeader;
@@ -1454,7 +1522,7 @@ namespace SharedMemory
                 // Nothing more is sent once Dispose has begun
                 if (Disposed)
                 {
-                    return false;
+                    return RpcResponseStatus.Closed;
                 }
 
                 // The packet for writePacket: the header, and msg. The message goes in packets of as many bytes as a node holds
@@ -1476,7 +1544,7 @@ namespace SharedMemory
                 {
                     if (writeBuffer.ShuttingDown || Disposed)
                     {
-                        return false;
+                        return RpcResponseStatus.Closed;
                     }
 
                     int left = payloadSize - offset;
@@ -1514,8 +1582,9 @@ namespace SharedMemory
                         if (!Disposed && !writeBuffer.ShuttingDown)
                         {
                             Statistics.Timeout();
+                            return RpcResponseStatus.TimedOut;
                         }
-                        return false;
+                        return RpcResponseStatus.Closed;
                     }
 
                     Statistics.WritePacket(bytes - protocolLength);
@@ -1539,7 +1608,7 @@ namespace SharedMemory
                 }
             }
 
-            return true;
+            return RpcResponseStatus.Ok;
         }
 
         // Writes the send loop's packet into a node of the write buffer: the header, then the packet's bytes straight from the
@@ -1736,7 +1805,8 @@ namespace SharedMemory
                         }
                         else if (header.MsgType == MessageType.ErrorInRpc)
                         {
-                            CompleteRequest(request, new RpcResponse(false, request.Data), true);
+                            var status = (header.Flags & RpcPacketHeader.NotUnderstood) != 0 ? RpcResponseStatus.NotUnderstood : RpcResponseStatus.RemoteError;
+                            CompleteRequest(request, new RpcResponse(status, request.Data), true);
                         }
                         else if (header.MsgType == MessageType.RpcRequest)
                         {
@@ -1879,7 +1949,7 @@ namespace SharedMemory
         {
             Task.Run(() =>
             {
-                if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()))
+                if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
                 {
                     Statistics.MessageSent(MessageType.ErrorInRpc, 0);
                 }
@@ -1995,7 +2065,8 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Closes the channel. Requests still waiting for a response complete at once, with <see cref="RpcResponse.Success"/> false.
+        /// Closes the channel. Requests still waiting for a response complete at once, with <see cref="RpcResponse.Success"/> false
+        /// and <see cref="RpcResponse.Status"/> <see cref="RpcResponseStatus.Closed"/>.
         /// Waits up to about 1 s in all for the thread that reads the buffer to stop and for a send under way to end, then closes the
         /// buffers; past that, they close in the background once they are free (see <see cref="DisposeFinished"/>). It does not wait
         /// for request handlers still running, so their replies may not be sent. Requests still waiting for their handler under
@@ -2039,7 +2110,7 @@ namespace SharedMemory
             {
                 if (Requests.TryRemove(pending.Key, out RpcRequest failed))
                 {
-                    CompleteRequest(failed, new RpcResponse(false, null), false);
+                    CompleteRequest(failed, new RpcResponse(RpcResponseStatus.Closed, null), false);
                 }
             }
 
