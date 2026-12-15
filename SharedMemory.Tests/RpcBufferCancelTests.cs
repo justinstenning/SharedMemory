@@ -620,7 +620,8 @@ namespace SharedMemoryTests
             }
         }
 
-#if NET10_0_OR_GREATER
+#if LIBRARY_NET10
+        // The library's other builds cancel the token from the thread pool, so there it waits for a free thread
         [TestMethod]
         public void Cancel_ReachesTheToken_WhenTheThreadPoolIsBusy()
         {

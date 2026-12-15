@@ -8,6 +8,7 @@
     <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net35'">$(DefineConstants);LIBRARY_NET35</DefineConstants>
     <!-- The library builds with the span overloads -->
     <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net10.0' or '$(LibraryTargetFramework)' == 'netstandard2.1'">$(DefineConstants);LIBRARY_SPANS</DefineConstants>
+    <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net10.0'">$(DefineConstants);LIBRARY_NET10</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
