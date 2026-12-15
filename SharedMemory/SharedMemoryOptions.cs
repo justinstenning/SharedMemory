@@ -170,6 +170,7 @@ namespace SharedMemory
         /// one only while no read is in progress, since a node behind an item that is still being read cannot be written yet.
         /// Behind such a read it waits, within its timeout, and writes without removing anything once that read is finished.
         /// It waits in the same way when every node is held by a writer that has not finished, so that nothing is unread.
+        /// A claim or batch call removes the item when it takes the node, so aborting the claim does not bring the item back.
         /// One call removes at most as many items as the buffer has nodes, which only another writer taking each freed node can
         /// bring about; it then returns as at its timeout.</para>
         /// <para>Whatever the setting, a write that finds no free node after the owner has shut the buffer down returns at
