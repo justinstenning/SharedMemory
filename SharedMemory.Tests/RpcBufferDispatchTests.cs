@@ -262,6 +262,94 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void Ordered_QueueGoesOn_AfterSendingAReplyThrows()
+        {
+            var started = new List<ulong>();
+            var owner = Own(new ThrowingSender(name, (id, payload) =>
+            {
+                lock (started)
+                {
+                    started.Add(id);
+                }
+                return new byte[] { 1 };
+            }, Ordered()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            // The subclass throws from every send that answers request 1: its response, and then the error for that failure
+            for (ulong id = 1; id <= 3; id++)
+            {
+                WritePacket(toOwner, Packet(MessageType.RpcRequest, id, 0, new byte[] { 1 }, 1, 1));
+            }
+            var answered = WaitUntil(() => owner.Statistics.ResponsesSent == 2, 5000);
+
+            Assert.AreEqual(
+                "handlers started 1,2,3; sends that threw 2; responses sent 2, the other two answered True",
+                $"handlers started {string.Join(",", started)}; sends that threw {owner.Thrown}; responses sent {owner.Statistics.ResponsesSent}, the other two answered {answered}");
+        }
+
+        [TestMethod]
+        public void Ordered_QueueLeavesAThreadThatCompletedAnAsyncHandler()
+        {
+            // The first handler awaits a task that the test completes on a thread of its own. The second handler waits for
+            // that thread to come back from SetResult, which it cannot do if the queue goes on inside that call
+            var first = new TaskCompletionSource<byte[]>();
+            var setResultReturned = Own(new ManualResetEventSlim());
+            var second = new string[1];
+            var owner = Own(new RpcBuffer(name, (Func<ulong, byte[], Task<byte[]>>)(async (id, payload) =>
+            {
+                if (id == 1)
+                {
+                    return await first.Task.ConfigureAwait(false);
+                }
+                var returned = setResultReturned.Wait(3000);
+                Volatile.Write(ref second[0], $"on a thread-pool thread {Thread.CurrentThread.IsThreadPoolThread}, SetResult had returned {returned}");
+                return new byte[] { 2 };
+            }), Ordered()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 1, 0, new byte[] { 1 }, 1, 1));
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 2, 0, new byte[] { 1 }, 1, 1));
+            var waiting = WaitUntil(() => Volatile.Read(ref owner.runningHandlers) == 1 && Volatile.Read(ref owner.queuedRequests) == 1, 5000);
+            var completer = new Thread(() =>
+            {
+                first.SetResult(new byte[] { 1 });
+                setResultReturned.Set();
+            });
+            completer.Start();
+            var answered = WaitUntil(() => owner.Statistics.ResponsesSent == 2, 10000);
+            completer.Join(10000);
+
+            Assert.AreEqual(
+                "the first handler waiting and the second queued True; the second handler ran on a thread-pool thread True, SetResult had returned True; both answered True",
+                $"the first handler waiting and the second queued {waiting}; the second handler ran {Volatile.Read(ref second[0]) ?? "never"}; both answered {answered}");
+        }
+
+        /// <summary>
+        /// Throws from every send that answers request 1.
+        /// </summary>
+        class ThrowingSender : RpcBuffer
+        {
+            int thrown;
+
+            public ThrowingSender(string name, Func<ulong, byte[], byte[]> handler, RpcBufferOptions options)
+                : base(name, handler, options)
+            {
+            }
+
+            public int Thrown { get { return Volatile.Read(ref thrown); } }
+
+            protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
+            {
+                if (responseMsgId == 1)
+                {
+                    Interlocked.Increment(ref thrown);
+                    throw new InvalidOperationException("no reply to request 1");
+                }
+                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
+            }
+        }
+
+        [TestMethod]
         public void Ordered_OwnCallsStillComplete()
         {
             // The owner's handler calls the opener, whose handler answers without calling back. The owner's read thread reads

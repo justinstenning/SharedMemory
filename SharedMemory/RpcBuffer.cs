@@ -770,9 +770,9 @@ namespace SharedMemory
         Func<ulong, byte[], byte[]> RemoteCallHandlerWithResult = null;
         Func<ulong, byte[], Task<byte[]>> AsyncRemoteCallHandlerWithResult = null;
 
-        // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, and whether the one task
-        // that runs them is under way. Both are null and unused with concurrent dispatch. The queue is its own lock: the read
-        // thread adds to it, the pump takes from it, and Dispose empties it
+        // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, the method that runs
+        // them, and whether it is under way. The queue and the method are null with concurrent dispatch. The queue is its own
+        // lock: the read thread adds to it, the pump takes from it, and Dispose empties it
         readonly Queue<RpcRequest> handlerQueue;
         readonly Func<Task> pumpHandlers;
         bool handlerPumpRunning;
@@ -1973,6 +1973,15 @@ namespace SharedMemory
                 catch (Exception)
                 {
                     // Its reply could not be sent, as when this instance is disposed or the channel is closed
+                }
+
+                // What follows the await of an asynchronous handler runs on the thread that completed the handler's task, and
+                // that can be a thread of the program's own, inside its call to SetResult. The rest of the queue is not that
+                // thread's to run: it goes back to the thread pool, and the pump stays marked as running
+                if (!Thread.CurrentThread.IsThreadPoolThread)
+                {
+                    _ = Task.Run(pumpHandlers);
+                    return;
                 }
             }
         }
