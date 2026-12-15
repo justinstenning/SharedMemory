@@ -33,6 +33,7 @@ namespace SharedMemoryTests
         {
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         /// <summary>
         /// A ring whose subclass reserves, posts, takes and returns nodes itself.
         /// </summary>
@@ -63,6 +64,7 @@ namespace SharedMemoryTests
                 return data;
             }
         }
+#pragma warning restore CS0618
 
         static CircularBuffer Create(string name, bool withOptions)
         {

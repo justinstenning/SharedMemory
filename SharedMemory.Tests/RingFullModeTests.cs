@@ -33,6 +33,7 @@ namespace SharedMemoryTests
             return new CircularBufferOptions { FullMode = mode };
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         /// <summary>
         /// A ring whose subclass takes nodes and holds them: an item part-way through being read, and nodes part-way through
         /// being written, on every library build.
@@ -78,6 +79,7 @@ namespace SharedMemoryTests
                 writing.Clear();
             }
         }
+#pragma warning restore CS0618
 
         #region Helpers
 

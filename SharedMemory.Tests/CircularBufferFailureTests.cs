@@ -268,6 +268,7 @@ namespace SharedMemoryTests
             }
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         unsafe class ReservingReader : CircularBuffer
         {
             public int Returns;
@@ -292,6 +293,7 @@ namespace SharedMemoryTests
                 return amount;
             }
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// A read with a timeout of 0 skips an empty node and takes the item behind it, without waiting.

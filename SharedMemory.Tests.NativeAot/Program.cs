@@ -330,6 +330,7 @@ namespace SharedMemoryTests.NativeAot
             }
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and still there for existing subclasses
         /// <summary>
         /// A ring that reserves its nodes itself, as a subclass may: the library's reads and writes must go through its overrides.
         /// </summary>
@@ -354,6 +355,7 @@ namespace SharedMemoryTests.NativeAot
                 return base.GetNodeForReading(timeout);
             }
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// A subclass that overrides nothing.

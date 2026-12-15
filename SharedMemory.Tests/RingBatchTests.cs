@@ -30,6 +30,7 @@ namespace SharedMemoryTests
         static readonly TimeSpan LongTimeout = TimeSpan.FromSeconds(5);
 
         // A ring whose subclass counts the nodes posted and returned through it
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         unsafe class CountingRing : CircularBuffer
         {
             public readonly List<int> Posted = new List<int>();
@@ -49,8 +50,10 @@ namespace SharedMemoryTests
                 base.ReturnNode(node);
             }
         }
+#pragma warning restore CS0618
 
         // Rings whose subclass reserves nodes itself
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         unsafe class WriteReservingRing : CircularBuffer
         {
             public WriteReservingRing(string name, int nodeCount, int nodeBufferSize) : base(name, nodeCount, nodeBufferSize) { }
@@ -60,7 +63,9 @@ namespace SharedMemoryTests
                 return base.GetNodeForWriting(timeout);
             }
         }
+#pragma warning restore CS0618
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         unsafe class ReadReservingRing : CircularBuffer
         {
             public ReadReservingRing(string name, int nodeCount, int nodeBufferSize) : base(name, nodeCount, nodeBufferSize) { }
@@ -70,6 +75,7 @@ namespace SharedMemoryTests
                 return base.GetNodeForReading(timeout);
             }
         }
+#pragma warning restore CS0618
 
         #region Helpers
 

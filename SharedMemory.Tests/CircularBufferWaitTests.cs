@@ -29,6 +29,7 @@ namespace SharedMemoryTests
         const int PromptLimit = 250;
         const int LongTimeout = 5000;
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         /// <summary>
         /// An owner that makes two items readable, or two nodes free, in one walk of the ring. The walk sets the event once, which
         /// wakes one waiter, so a second waiter has to find its item or node without being woken.
@@ -68,6 +69,7 @@ namespace SharedMemoryTests
                 node->AmountWritten = data.Length;
             }
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// Two readers wait on an empty ring, and two items become readable at once: both readers get one, in every try.

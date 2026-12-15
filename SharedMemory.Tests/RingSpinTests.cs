@@ -266,6 +266,7 @@ namespace SharedMemoryTests
         }
 
         // A ring whose subclass takes the next item and holds it, as a reader part-way through it
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         unsafe class ReadingRing : CircularBuffer
         {
             Node* reading;
@@ -283,6 +284,7 @@ namespace SharedMemoryTests
                 ReturnNode(reading);
             }
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// How long a spin count of 100 keeps a read on an empty ring before its first wait, on this machine: the median of
