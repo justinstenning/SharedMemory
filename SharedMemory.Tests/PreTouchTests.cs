@@ -272,13 +272,14 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// A touch that read a page's first bytes and wrote them back in two steps would undo a write that landed between the
-        /// two. One thread writes increasing numbers to the first four bytes of every page of the view and reads each back,
-        /// while this one opens the buffer with a pre-touch over and over.
+        /// two. One thread writes increasing numbers to the first four bytes of every page of the view, and before each write
+        /// checks that the page still holds the number it wrote there last, while this one opens the buffer with a pre-touch
+        /// over and over for two seconds. A touch in two steps loses a write about once in a few thousand opens.
         /// </summary>
         [TestMethod]
         public void Open_WithPreTouch_LosesNoConcurrentWrite()
         {
-            const int opens = 300;
+            const int minimumOpens = 300;
             const int minimumRounds = 1000;
             string name = Guid.NewGuid().ToString();
 
@@ -294,18 +295,18 @@ namespace SharedMemoryTests
                     int value = 0;
                     while (lost == null && !(Volatile.Read(ref stop) && rounds >= minimumRounds))
                     {
-                        value++;
                         for (int page = 1; page < Pages; page++)
                         {
                             int* word = (int*)(first + page * PageSize);
-                            Volatile.Write(ref *word, value);
                             int seen = Volatile.Read(ref *word);
                             if (seen != value)
                             {
-                                lost = "Page " + page + " read " + seen + " straight after " + value + " was written to it.";
+                                lost = "Page " + page + " held " + seen + " where " + value + " was the last number written to it.";
                                 break;
                             }
+                            Volatile.Write(ref *word, value + 1);
                         }
+                        value++;
                         rounds++;
                     }
                 }));
@@ -313,7 +314,8 @@ namespace SharedMemoryTests
                 writer.Start();
                 try
                 {
-                    for (int i = 0; i < opens && lost == null; i++)
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; (i < minimumOpens || clock.ElapsedMilliseconds < 2000) && lost == null; i++)
                     {
                         using (new BufferReadWrite(name, Touching()))
                         {
