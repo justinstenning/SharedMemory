@@ -116,7 +116,7 @@ namespace SharedMemoryTests
         }
 
         // Reads the next item with TryRead, which must be there
-        static byte[] ReadItem(CircularBuffer ring)
+        internal static byte[] ReadItem(CircularBuffer ring)
         {
             var buffer = new byte[ring.NodeBufferSize];
             int length;
@@ -125,14 +125,14 @@ namespace SharedMemoryTests
             return buffer;
         }
 
-        static void AssertNothingToRead(CircularBuffer ring)
+        internal static void AssertNothingToRead(CircularBuffer ring)
         {
             int length;
             Assert.AreEqual(CircularBufferStatus.TimedOut, ring.TryRead(new byte[ring.NodeBufferSize], out length, TimeSpan.Zero), "The ring should hold nothing to read");
         }
 
         // Every node but the one that always stays free can be written, and read back: no node is still held
-        static void AssertEveryNodeIsFree(CircularBuffer ring)
+        internal static void AssertEveryNodeIsFree(CircularBuffer ring)
         {
             for (byte i = 1; i < ring.NodeCount; i++)
                 Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new[] { i }, TimeSpan.Zero), "Writing item " + i + " of a ring with every node free");
@@ -143,7 +143,7 @@ namespace SharedMemoryTests
         }
 
         // Fills the ring with items of one byte, 1 to NodeCount - 1
-        static void Fill(CircularBuffer ring)
+        internal static void Fill(CircularBuffer ring)
         {
             for (byte i = 1; i < ring.NodeCount; i++)
                 Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new[] { i }, TimeSpan.Zero), "Filling the ring, item " + i);
@@ -234,17 +234,17 @@ namespace SharedMemoryTests
         }
 
         // Runs a call on a thread of its own
-        static Task<T> Start<T>(Func<T> call)
+        internal static Task<T> Start<T>(Func<T> call)
         {
             return Task.Factory.StartNew(call, TaskCreationOptions.LongRunning);
         }
 
         // The call's result, or the exception it threw, as the call threw it
-        static T Finish<T>(Task<T> call)
+        internal static T Finish<T>(Task<T> call)
         {
             try
             {
-                Assert.IsTrue(call.Wait(20000), "The call did not return");
+                Assert.IsTrue(call.Wait(60000), "The call did not return");
             }
             catch (AggregateException e)
             {
@@ -1339,7 +1339,7 @@ namespace SharedMemoryTests
         /// <summary>
         /// Writes <paramref name="value"/> over an index in the ring's node header, as another process that opens its shared memory can.
         /// </summary>
-        static void DamageHeader(string name, string field, int value)
+        internal static void DamageHeader(string name, string field, int value)
         {
 #pragma warning disable CS0618 // NodeHeader is obsolete, and tested until 3.0 removes it
             long position = Marshal.OffsetOf(typeof(CircularBuffer.NodeHeader), field).ToInt64();

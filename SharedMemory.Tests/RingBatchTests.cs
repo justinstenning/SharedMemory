@@ -131,40 +131,6 @@ namespace SharedMemoryTests
                 CollectionAssert.AreEqual(expected[i], actual[i], what + ": item " + i);
         }
 
-        // Reads the next item with TryRead, which must be there
-        static byte[] ReadItem(CircularBuffer ring)
-        {
-            var buffer = new byte[ring.NodeBufferSize];
-            int length;
-            Assert.AreEqual(CircularBufferStatus.Ok, ring.TryRead(buffer, out length, TimeSpan.Zero), "TryRead");
-            Array.Resize(ref buffer, length);
-            return buffer;
-        }
-
-        static void AssertNothingToRead(CircularBuffer ring)
-        {
-            int length;
-            Assert.AreEqual(CircularBufferStatus.TimedOut, ring.TryRead(new byte[ring.NodeBufferSize], out length, TimeSpan.Zero), "The ring should hold nothing to read");
-        }
-
-        // Every node but the one that always stays free can be written, and read back: no node is still held
-        static void AssertEveryNodeIsFree(CircularBuffer ring)
-        {
-            for (int i = 1; i < ring.NodeCount; i++)
-                Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new[] { (byte)i }, TimeSpan.Zero), "Writing item " + i + " of a ring with every node free");
-            Assert.AreEqual(CircularBufferStatus.TimedOut, ring.TryWrite(new byte[] { 0 }, TimeSpan.Zero), "The ring should be full");
-            for (int i = 1; i < ring.NodeCount; i++)
-                CollectionAssert.AreEqual(new[] { (byte)i }, ReadItem(ring), "Item " + i);
-            AssertNothingToRead(ring);
-        }
-
-        // Fills the ring with items of one byte, 1 to NodeCount - 1
-        static void Fill(CircularBuffer ring)
-        {
-            for (int i = 1; i < ring.NodeCount; i++)
-                Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new[] { (byte)i }, TimeSpan.Zero), "Filling the ring, item " + i);
-        }
-
         // What a call on a batch throws, or null. A batch cannot be captured by a lambda, so each call has a method of its own
         static Exception CommitThrows(CircularBufferWriteBatch batch)
         {
@@ -281,6 +247,8 @@ namespace SharedMemoryTests
                 CircularBufferWriteBatch batch;
                 status = ring.TryClaimBatchForWriting(maxCount, out batch, timeout, token);
                 count = batch.Count;
+                if (status != CircularBufferStatus.Ok)
+                    AssertIs<InvalidOperationException>(GetPointerThrows(batch, 0), "GetPointer of the batch a call that returned " + status + " gave");
                 batch.Dispose();
             }
             else
@@ -288,8 +256,12 @@ namespace SharedMemoryTests
                 CircularBufferReadBatch batch;
                 status = ring.TryClaimBatchForReading(maxCount, out batch, timeout, token);
                 count = batch.Count;
+                if (status != CircularBufferStatus.Ok)
+                    AssertIs<InvalidOperationException>(GetPointerThrows(batch, 0), "GetPointer of the batch a call that returned " + status + " gave");
                 batch.Dispose();
             }
+            if (status != CircularBufferStatus.Ok)
+                Assert.AreEqual(0, count, "The count of the batch a call that returned " + status + " gave");
             return status;
         }
 
@@ -311,26 +283,6 @@ namespace SharedMemoryTests
                 return e;
             }
             return null;
-        }
-
-        // Runs a call on a thread of its own
-        static Task<T> Start<T>(Func<T> call)
-        {
-            return Task.Factory.StartNew(call, TaskCreationOptions.LongRunning);
-        }
-
-        // The call's result, or the exception it threw, as the call threw it
-        static T Finish<T>(Task<T> call)
-        {
-            try
-            {
-                Assert.IsTrue(call.Wait(60000), "The call did not return");
-            }
-            catch (AggregateException e)
-            {
-                ExceptionDispatchInfo.Capture(e.InnerException).Throw();
-            }
-            return call.Result;
         }
 
         #endregion
@@ -548,14 +500,17 @@ namespace SharedMemoryTests
                         Put(batch, i, Item(i));
                     if (finish == "Abort")
                         batch.Abort();
+                    else
+                        batch.Dispose();
+                    // Before the finally block's Dispose, which would finish a batch that Abort had not
+                    Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(Item(9), TimeSpan.Zero));
+                    CollectionAssert.AreEqual(Item(9), ReadItem(ring), "The item written after the aborted batch");
                 }
                 finally
                 {
                     batch.Dispose();
                 }
 
-                Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(Item(9), TimeSpan.Zero));
-                CollectionAssert.AreEqual(Item(9), ReadItem(ring), "The item written after the aborted batch");
                 AssertNothingToRead(ring);
                 AssertEveryNodeIsFree(ring);
             }
@@ -691,15 +646,18 @@ namespace SharedMemoryTests
                         CollectionAssert.AreEqual(new[] { (byte)(i + 1) }, Bytes(batch, i), "Item " + i);
                     if (finish == "Release")
                         batch.Release();
+                    else
+                        batch.Dispose();
+                    // Before the finally block's Dispose, which would finish a batch that Release had not
+                    int count;
+                    Assert.AreEqual(CircularBufferStatus.Ok, Claim(ring, "write", NodeCount - 1, TimeSpan.Zero, CancellationToken.None, out count));
+                    Assert.AreEqual(NodeCount - 1, count, "The nodes free after the release");
                 }
                 finally
                 {
                     batch.Dispose();
                 }
 
-                int count;
-                Assert.AreEqual(CircularBufferStatus.Ok, Claim(ring, "write", NodeCount - 1, TimeSpan.Zero, CancellationToken.None, out count));
-                Assert.AreEqual(NodeCount - 1, count, "The nodes free after the release");
                 AssertNothingToRead(ring);
                 AssertEveryNodeIsFree(ring);
             }
@@ -907,6 +865,54 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A later batch on the same nodes is not a finished batch's to use or finish, through it or a copy.
+        /// </summary>
+        [TestMethod]
+        public void Batch_NodesTakenAgain_AreNotTheOldBatchs()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var ring = new CircularBuffer(name, NodeCount, NodeSize))
+            {
+                CircularBufferWriteBatch written = BatchForWriting(ring, 2);
+                IntPtr firstNode = written.GetPointer(0);
+                Put(written, 0, Item(0));
+                Put(written, 1, Item(1));
+                written.Commit();
+                CircularBufferReadBatch read = BatchForReading(ring, 2);
+                read.Release();
+
+                // Once round the ring, back to the same nodes
+                for (int i = 2; i < NodeCount; i++)
+                {
+                    Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new byte[] { 1 }, TimeSpan.Zero));
+                    ReadItem(ring);
+                }
+                CircularBufferWriteBatch writtenAgain = BatchForWriting(ring, 2);
+                Assert.AreEqual(firstNode, writtenAgain.GetPointer(0), "The second batch's first node");
+                AssertIs<InvalidOperationException>(CommitThrows(written), "Commit of the finished batch");
+                AssertIs<InvalidOperationException>(SetLengthThrows(written, 0, 1), "SetLength of the finished batch");
+                AssertIs<InvalidOperationException>(GetPointerThrows(written, 0), "GetPointer of the finished batch");
+                written.Abort();
+                written.Dispose();
+                Put(writtenAgain, 0, Item(2));
+                Put(writtenAgain, 1, Item(3));
+                writtenAgain.Commit();
+
+                CircularBufferReadBatch readAgain = BatchForReading(ring, 2);
+                AssertIs<InvalidOperationException>(GetPointerThrows(read, 0), "GetPointer of the released batch");
+                AssertIs<InvalidOperationException>(GetLengthThrows(read, 0), "GetLength of the released batch");
+                read.Release();
+                read.Dispose();
+                CollectionAssert.AreEqual(Item(2), Bytes(readAgain, 0));
+                CollectionAssert.AreEqual(Item(3), Bytes(readAgain, 1));
+                readAgain.Release();
+
+                AssertNothingToRead(ring);
+                AssertEveryNodeIsFree(ring);
+            }
+        }
+
+        /// <summary>
         /// A finished batch's nodes are no longer the batch's: its accessors throw.
         /// </summary>
         [TestMethod]
@@ -1107,6 +1113,8 @@ namespace SharedMemoryTests
         [DataRow("write", "InstanceClosed")]
         [DataRow("write", "SubclassReserves")]
         [DataRow("write", "TimeoutOutOfRange")]
+        [DataRow("write", "OrderOfTheChecks")]
+        [DataRow("write", "DamagedNodeHeader")]
         [DataRow("read", "TimedOut")]
         [DataRow("read", "TimedOutAtOnce")]
         [DataRow("read", "ClosedAfterTheOwnerShutDown")]
@@ -1116,6 +1124,8 @@ namespace SharedMemoryTests
         [DataRow("read", "InstanceClosed")]
         [DataRow("read", "SubclassReserves")]
         [DataRow("read", "TimeoutOutOfRange")]
+        [DataRow("read", "OrderOfTheChecks")]
+        [DataRow("read", "DamagedNodeHeader")]
         public void Batch_Statuses(string call, string situation)
         {
             string name = Guid.NewGuid().ToString();
@@ -1126,6 +1136,38 @@ namespace SharedMemoryTests
                     Exception thrown = ClaimThrows(ring, call, 4, TimeSpan.Zero, CancellationToken.None);
                     AssertIs<NotSupportedException>(thrown, "A batch on a ring whose subclass reserves nodes itself");
                     StringAssert.Contains(thrown.Message, call == "write" ? "TryClaimBatchForWriting" : "TryClaimBatchForReading");
+                }
+                return;
+            }
+
+            if (situation == "OrderOfTheChecks")
+            {
+                // The arguments, then a subclass's own reservation, then the token, then a closed instance
+                using (CircularBuffer reserving = call == "write" ? (CircularBuffer)new WriteReservingRing(name, NodeCount, NodeSize) : new ReadReservingRing(name, NodeCount, NodeSize))
+                using (var closed = new CircularBuffer(name))
+                using (var cancel = new CancellationTokenSource())
+                {
+                    cancel.Cancel();
+                    reserving.Close();
+                    closed.Close();
+                    AssertIs<ArgumentOutOfRangeException>(ClaimThrows(reserving, call, 0, TimeSpan.Zero, cancel.Token), "A batch of 0");
+                    AssertIs<ArgumentOutOfRangeException>(ClaimThrows(reserving, call, 4, TimeSpan.FromMilliseconds(-2), cancel.Token), "A timeout of -2 ms");
+                    AssertIs<NotSupportedException>(ClaimThrows(reserving, call, 4, TimeSpan.Zero, cancel.Token), "A subclass's own reservation");
+                    AssertIs<OperationCanceledException>(ClaimThrows(closed, call, 4, TimeSpan.Zero, cancel.Token), "A cancelled token");
+                }
+                return;
+            }
+
+            if (situation == "DamagedNodeHeader")
+            {
+                using (var ring = new CircularBuffer(name, NodeCount, NodeSize))
+                {
+                    Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(Item(0), TimeSpan.Zero));
+                    string field = call == "write" ? "WriteStart" : "ReadStart";
+                    DamageHeader(name, field, NodeCount + 3);
+                    Exception thrown = ClaimThrows(ring, call, 4, TimeSpan.Zero, CancellationToken.None);
+                    AssertIs<InvalidOperationException>(thrown, "A batch on a damaged ring");
+                    StringAssert.Contains(thrown.Message, String.Format("its {0} is {1},", field, NodeCount + 3));
                 }
                 return;
             }
@@ -1211,6 +1253,8 @@ namespace SharedMemoryTests
                     {
                         Exception thrown = ClaimThrows(opener, call, 4, TimeSpan.FromMilliseconds(-2), CancellationToken.None);
                         AssertIs<ArgumentOutOfRangeException>(thrown, "A timeout of -2 ms");
+                        thrown = ClaimThrows(opener, call, 4, TimeSpan.FromMilliseconds(int.MaxValue + 1L), CancellationToken.None);
+                        AssertIs<ArgumentOutOfRangeException>(thrown, "A timeout past int.MaxValue ms");
                         break;
                     }
                 }
