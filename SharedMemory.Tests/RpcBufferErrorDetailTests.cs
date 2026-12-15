@@ -367,7 +367,7 @@ namespace SharedMemoryTests
                 {
                     Fill(fromOpener);
                     WritePacket(toOpener, Packet(MessageType.RpcRequest, 5, 0, new[] { payload }, 1, 1));
-                    var replying = ends == "no room" || WaitUntil(() => opener.IsSending, 5000);
+                    var replying = ends == "no room" || WaitUntil(() => opener.HasTriedToWrite, 5000);
                     if (ends == "disposed")
                     {
                         opener.Dispose();
@@ -872,18 +872,13 @@ namespace SharedMemoryTests
 
             public List<string> Replies { get; } = new List<string>();
 
-            // Whether a send is under way, past its first look at whether the channel is open: it has the send lock
-            public bool IsSending
+            // Whether a send has come as far as its first packet, past every look at the channel but those of its wait for room
+            public bool HasTriedToWrite
             {
                 get
                 {
-                    var sendLock = typeof(RpcBuffer).GetField("lock_sendQ", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(this);
-                    if (!Monitor.TryEnter(sendLock))
-                    {
-                        return true;
-                    }
-                    Monitor.Exit(sendLock);
-                    return false;
+                    var started = typeof(RpcStatistics).GetProperty("StartWaitWriteTimestamp", BindingFlags.Instance | BindingFlags.NonPublic);
+                    return (DateTime)started.GetValue(Statistics, null) != default(DateTime);
                 }
             }
 

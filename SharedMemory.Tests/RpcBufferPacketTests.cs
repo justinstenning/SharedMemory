@@ -401,7 +401,11 @@ namespace SharedMemoryTests
                 sizes.Add(length);
                 received.AddRange(node.Skip(node[0]).Take(length));
             }
-            while (sizes.Sum() < payloadSize);
+            while (received.Count < payloadSize);
+            if (received.Count != payloadSize)
+            {
+                return string.Join(" ", sizes) + $", which is not the {payloadSize} bytes the packets say";
+            }
             return string.Join(" ", sizes) + (message == null ? "" : $", intact {received.SequenceEqual(message)}");
         }
 
