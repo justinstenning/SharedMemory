@@ -32,7 +32,7 @@ namespace SharedMemoryTests
 
         // Rings whose subclass reserves nodes itself
 #pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
-        unsafe class WriteReservingRing : CircularBuffer
+        internal unsafe class WriteReservingRing : CircularBuffer
         {
             public int Reservations;
 
@@ -47,7 +47,7 @@ namespace SharedMemoryTests
 #pragma warning restore CS0618
 
 #pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
-        unsafe class ReadReservingRing : CircularBuffer
+        internal unsafe class ReadReservingRing : CircularBuffer
         {
             public int Reservations;
 
@@ -74,7 +74,7 @@ namespace SharedMemoryTests
 
         #region Helpers
 
-        static byte[] Pattern(int length, byte first)
+        internal static byte[] Pattern(int length, byte first)
         {
             return Enumerable.Range(0, length).Select(i => (byte)(first + i)).ToArray();
         }
@@ -355,8 +355,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// An item this process commits is read by a claim in another process, and one a claim in the other process commits is
-        /// read by a claim here.
+        /// An item this process commits is read by a claim, by TryRead and by Read in another process, and one a claim in the
+        /// other process commits is read by a claim here.
         /// </summary>
         [TestMethod]
         public void WriteClaim_AcrossProcesses_ItemIsReadBack()
@@ -370,6 +370,10 @@ namespace SharedMemoryTests
                 byte[] ours = Pattern(12, 1);
                 CommitItem(owner, ours);
                 Assert.AreEqual("Ok " + ours.Length + " " + PeerProtocol.ToHex(ours), peer.Ok("claimread"), "The other process's read claim");
+                CommitItem(owner, ours);
+                Assert.AreEqual("Ok " + ours.Length + " " + PeerProtocol.ToHex(ours), peer.Ok("tryread " + NodeSize), "The other process's TryRead");
+                CommitItem(owner, ours);
+                Assert.AreEqual(PeerProtocol.ToHex(ours), peer.Ok("read " + NodeSize), "The other process's Read");
 
                 byte[] theirs = Pattern(NodeSize, 100);
                 Assert.AreEqual("Ok", peer.Ok("claimwrite " + PeerProtocol.ToHex(theirs)), "The other process's write claim");
@@ -1096,7 +1100,14 @@ namespace SharedMemoryTests
                             Assert.AreEqual(CircularBufferStatus.Ok, opener.TryWrite(new byte[] { 42 }, TimeSpan.Zero));
                         else
                             ReadItem(opener);
-                        Assert.AreEqual(CircularBufferStatus.Ok, Claim(opener, call, TimeSpan.Zero));
+                        Assert.AreEqual(CircularBufferStatus.Ok, Claim(opener, call, TimeSpan.Zero, CancellationToken.None, out size));
+                        Assert.AreEqual(call == "write" ? NodeSize : 1, size, "The size of the claim made after the shutdown");
+                        if (call == "write")
+                        {
+                            foreach (byte expected in new byte[] { 2, 3, 42 })
+                                CollectionAssert.AreEqual(new[] { expected }, ReadItem(opener));
+                        }
+                        Assert.AreEqual(CircularBufferStatus.Closed, Claim(opener, "read", TimeSpan.Zero), "Nothing is left to read");
                     }
                     break;
 

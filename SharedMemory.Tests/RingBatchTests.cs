@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SharedMemory;
+using static SharedMemoryTests.RingClaimTests;
 
 namespace SharedMemoryTests
 {
@@ -52,37 +53,7 @@ namespace SharedMemoryTests
         }
 #pragma warning restore CS0618
 
-        // Rings whose subclass reserves nodes itself
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
-        unsafe class WriteReservingRing : CircularBuffer
-        {
-            public WriteReservingRing(string name, int nodeCount, int nodeBufferSize) : base(name, nodeCount, nodeBufferSize) { }
-
-            protected override Node* GetNodeForWriting(int timeout)
-            {
-                return base.GetNodeForWriting(timeout);
-            }
-        }
-#pragma warning restore CS0618
-
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
-        unsafe class ReadReservingRing : CircularBuffer
-        {
-            public ReadReservingRing(string name, int nodeCount, int nodeBufferSize) : base(name, nodeCount, nodeBufferSize) { }
-
-            protected override Node* GetNodeForReading(int timeout)
-            {
-                return base.GetNodeForReading(timeout);
-            }
-        }
-#pragma warning restore CS0618
-
         #region Helpers
-
-        static byte[] Pattern(int length, byte first)
-        {
-            return Enumerable.Range(0, length).Select(i => (byte)(first + i)).ToArray();
-        }
 
         // Item i of a run of items of different lengths
         static byte[] Item(int i)
