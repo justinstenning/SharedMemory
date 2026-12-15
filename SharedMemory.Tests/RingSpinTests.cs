@@ -221,6 +221,40 @@ namespace SharedMemoryTests
             }
         }
 
+#if !LIBRARY_NET35
+        /// <summary>
+        /// A call cancelled while it spins throws, though it spins to its deadline and never waits.
+        /// </summary>
+        [TestMethod]
+        [DataRow("TryRead")]
+        [DataRow("TryWrite")]
+        public void Spin_CancelledBeforeTheDeadline_Throws(string call)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (CircularBuffer ring = RingFor(call, name, Spin(int.MaxValue)))
+            using (var cancel = new CancellationTokenSource())
+            using (var steps = new RingStepRecorder(name, processors: 4))
+            {
+                int looks = 0;
+                steps.Action = step =>
+                {
+                    if (step == CircularBuffer.RingStep.FoundNothing && ++looks == 10)
+                        cancel.Cancel();
+                };
+
+                var buffer = new byte[NodeSize];
+                int length;
+                Assert.ThrowsExactly<OperationCanceledException>(() =>
+                {
+                    if (call == "TryRead")
+                        ring.TryRead(buffer, out length, TimeSpan.FromMilliseconds(50), cancel.Token);
+                    else
+                        ring.TryWrite(buffer, TimeSpan.FromMilliseconds(50), cancel.Token);
+                });
+            }
+        }
+#endif
+
         /// <summary>
         /// A call with a timeout of zero never waits, so it never spins.
         /// </summary>

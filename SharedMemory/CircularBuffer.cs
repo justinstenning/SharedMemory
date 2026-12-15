@@ -1156,7 +1156,7 @@ namespace SharedMemory
         /// first miss, and 0 once it has made them all, which it stays at however long the call then waits.</param>
         /// <param name="timeout">The call's timeout in milliseconds. A call with a timeout of 0 never waits, so it never spins.</param>
         /// <param name="deadline">The call's deadline, from <see cref="Deadline"/>, which ends the spinning.</param>
-        /// <param name="cancellationToken">A Try call's token, looked at after the last pause.</param>
+        /// <param name="cancellationToken">A Try call's token, looked at after the last pause, or at the deadline.</param>
         /// <returns>true to look again; false to wait.</returns>
         /// <exception cref="OperationCanceledException">The token was cancelled by the end of the last pause.</exception>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -1178,6 +1178,7 @@ namespace SharedMemory
             if (timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline)
             {
                 spins = 0;
+                cancellationToken.ThrowIfCancellationRequested();
                 return false;
             }
 
