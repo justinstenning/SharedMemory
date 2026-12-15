@@ -79,6 +79,28 @@ namespace SharedMemoryTests
                 writing.Clear();
             }
         }
+
+        /// <summary>
+        /// A ring that drops, whose subclass runs an action as a write next asks where a node is.
+        /// </summary>
+        unsafe class InterruptedRing : CircularBuffer
+        {
+            public Action AtTheNextNode;
+
+            public InterruptedRing(string name) : base(name, RingFullModeTests.NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)) { }
+
+            protected override Node* this[int i]
+            {
+                get
+                {
+                    Action action = AtTheNextNode;
+                    AtTheNextNode = null;
+                    if (action != null)
+                        action();
+                    return base[i];
+                }
+            }
+        }
 #pragma warning restore CS0618
 
         #region Helpers
@@ -187,6 +209,13 @@ namespace SharedMemoryTests
         {
             for (int i = 1; i < ring.NodeCount; i++)
                 Assert.IsTrue(Write(ring, "Write", i, 0), "Filling the ring, item " + i);
+        }
+
+        static void AssertNext(CircularBuffer ring, int number)
+        {
+            var buffer = new byte[ring.NodeBufferSize];
+            Assert.AreEqual(4, ring.Read(buffer, timeout: 0), "The size of an item");
+            Assert.AreEqual(number, BitConverter.ToInt32(buffer, 0), "The oldest item");
         }
 
         static void AssertHolds(CircularBuffer ring, params int[] numbers)
@@ -585,9 +614,7 @@ namespace SharedMemoryTests
                 {
                     if (step != CircularBuffer.RingStep.FoundNothing || looks++ > 0)
                         return;
-                    var buffer = new byte[NodeSize];
-                    Assert.AreEqual(4, reader.Read(buffer, timeout: 0), "The reader's read of the oldest item");
-                    Assert.AreEqual(1, BitConverter.ToInt32(buffer, 0));
+                    AssertNext(reader, 1);
                 };
 
                 var watch = Stopwatch.StartNew();
@@ -597,6 +624,41 @@ namespace SharedMemoryTests
                 Assert.AreEqual(0L, ring.DroppedItemCount);
                 Assert.AreEqual(0, steps.Count(CircularBuffer.RingStep.Dropped));
                 AssertHolds(ring, 2, 3, 4);
+            }
+        }
+
+        /// <summary>
+        /// A reader that takes the oldest item after the write has chosen it, and before the write takes it, has the item: the
+        /// write goes into the node the reader returns, and drops nothing.
+        /// </summary>
+        [TestMethod]
+        public void DropOldest_AReaderTakesTheChosenItemFirst_DropsNothing()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var ring = new InterruptedRing(name))
+            using (var reader = new CircularBuffer(name))
+            using (var steps = new RingStepRecorder(name))
+            {
+                Fill(ring);
+                // After the look that finds the ring full, the write next asks for the oldest item's node, to take it
+                int reads = 0;
+                steps.Action = step =>
+                {
+                    if (step != CircularBuffer.RingStep.FoundNothing || reads > 0)
+                        return;
+                    ring.AtTheNextNode = () =>
+                    {
+                        reads++;
+                        AssertNext(reader, 1);
+                    };
+                };
+
+                Assert.IsTrue(Write(ring, "Write", 4, LongTimeout), "The write, with its chosen item taken by the reader");
+                Assert.AreEqual(1, reads, "The reader's reads");
+                Assert.AreEqual(0L, ring.DroppedItemCount);
+                Assert.AreEqual(0, steps.Count(CircularBuffer.RingStep.Dropped));
+                AssertHolds(ring, 2, 3, 4);
+                AssertEveryNodeIsFree(ring);
             }
         }
 
