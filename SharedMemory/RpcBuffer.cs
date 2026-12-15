@@ -240,7 +240,7 @@ namespace SharedMemory
         // The flags this version knows, both only on an error. Any other bit, or one of these on a request or a response, is
         // not understood.
         // NotUnderstood: the end that sent the error did not understand the message it answers, of a type that end does not
-        // know or a request with a flag
+        // know, or a request or a cancel with a flag
         internal const ushort NotUnderstood = 1;
         // ErrorDetail: the error's payload is the text of the exception its sender's handler threw, in UTF-8. A reader that
         // does not know the flag fails the request without reading the payload, so the text never goes without it
@@ -905,7 +905,7 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="bufferCapacity">Owner only: Maximum buffer capacity. Messages will be split into packets that fit this capacity (including a packet header of 32 bytes). The opener will use the same size as defined by the owner</param>
-        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header.</param>
+        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header, and those of a <see cref="Post"/> 4 bytes more.</param>
         /// <param name="bufferNodeCount">Owner only: The number of nodes in the underlying circular buffers, each with a size of <paramref name="bufferCapacity"/></param>
         /// <remarks>The first instance on a channel is its owner and creates the two circular buffers, one after the other; the second
         /// is its opener and opens them. An opener waits up to about 1 s for each buffer its owner has created but not finished, and
@@ -930,7 +930,7 @@ namespace SharedMemory
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="bufferCapacity">Owner only: Maximum buffer capacity. Messages will be split into packets that fit this capacity (including a packet header of 32 bytes). The opener will use the same size as defined by the owner</param>
-        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header.</param>
+        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header, and those of a <see cref="Post"/> 4 bytes more.</param>
         /// <param name="bufferNodeCount">Owner only: The number of nodes in the underlying circular buffers, each with a size of <paramref name="bufferCapacity"/></param>
         /// <remarks>The first instance on a channel is its owner and creates the two circular buffers, one after the other; the second
         /// is its opener and opens them. An opener waits up to about 1 s for each buffer its owner has created but not finished, and
@@ -955,7 +955,7 @@ namespace SharedMemory
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="bufferCapacity">Owner only: Maximum buffer capacity. Messages will be split into packets that fit this capacity (including a packet header of 32 bytes). The opener will use the same size as defined by the owner</param>
-        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header.</param>
+        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header, and those of a <see cref="Post"/> 4 bytes more.</param>
         /// <param name="bufferNodeCount">Owner only: The number of nodes in the underlying circular buffers, each with a size of <paramref name="bufferCapacity"/></param>
         /// <remarks>The first instance on a channel is its owner and creates the two circular buffers, one after the other; the second
         /// is its opener and opens them. An opener waits up to about 1 s for each buffer its owner has created but not finished, and
@@ -980,7 +980,7 @@ namespace SharedMemory
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="bufferCapacity">Owner only: Maximum buffer capacity. Messages will be split into packets that fit this capacity (including a packet header of 32 bytes). The opener will use the same size as defined by the owner</param>
-        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header.</param>
+        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header, and those of a <see cref="Post"/> 4 bytes more.</param>
         /// <param name="bufferNodeCount">Owner only: The number of nodes in the underlying circular buffers, each with a size of <paramref name="bufferCapacity"/></param>
         /// <remarks>The first instance on a channel is its owner and creates the two circular buffers, one after the other; the second
         /// is its opener and opens them. An opener waits up to about 1 s for each buffer its owner has created but not finished, and
@@ -1381,7 +1381,7 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="bufferCapacity">Owner only: Maximum buffer capacity. Messages will be split into packets that fit this capacity (including a packet header of 32 bytes). The opener will use the same size as defined by the owner</param>
-        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header.</param>
+        /// <param name="protocolVersion">Ignored: every value of <see cref="RpcProtocol"/> runs the one protocol. Each packet carries a 32-byte header, and those of a <see cref="Post"/> 4 bytes more.</param>
         /// <param name="bufferNodeCount">Owner only: The number of nodes in the underlying circular buffers, each with a size of <paramref name="bufferCapacity"/></param>
         /// <remarks>The first instance on a channel is its owner and creates the two circular buffers, one after the other; the second
         /// is its opener and opens them. An opener waits up to about 1 s for each buffer its owner has created but not finished, and
