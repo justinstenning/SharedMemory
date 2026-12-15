@@ -36,8 +36,8 @@ namespace SharedMemory
     internal static class DynamicCode
     {
         /// <summary>
-        /// What the runtime's own RuntimeFeature.IsDynamicCodeSupported says, where the runtime has it (.NET Core 3.0 and
-        /// later). Otherwise whether a one-instruction method could be emitted and run.
+        /// False where the runtime's own RuntimeFeature.IsDynamicCodeSupported says so (.NET Core 3.0 and later have it).
+        /// Otherwise whether a one-instruction method could be emitted and run.
         /// </summary>
         internal static readonly bool IsSupported = Ask();
 
@@ -47,8 +47,8 @@ namespace SharedMemory
             {
                 Type feature = typeof(object).Assembly.GetType("System.Runtime.CompilerServices.RuntimeFeature", false);
                 PropertyInfo supported = feature == null ? null : feature.GetProperty("IsDynamicCodeSupported", BindingFlags.Public | BindingFlags.Static);
-                if (supported != null && supported.PropertyType == typeof(bool))
-                    return (bool)supported.GetValue(null, null);
+                if (supported != null && supported.PropertyType == typeof(bool) && !(bool)supported.GetValue(null, null))
+                    return false;
             }
             catch (Exception)
             {

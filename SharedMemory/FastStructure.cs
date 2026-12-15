@@ -325,8 +325,8 @@ namespace SharedMemory
     /// Structures holding an <see cref="IntPtr"/>, a <see cref="UIntPtr"/>, a pointer, a generic structure, or a .NET structure
     /// other than <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/> and <see cref="Guid"/> keep the
     /// runtime's own layout.
-    /// <para>In a process without dynamic code, such as an app published with Native AOT, T's fields cannot be read and no copy
-    /// can be emitted, so T always keeps the running runtime's layout and is copied as a block of memory. In a 64-bit .NET
+    /// <para>In a process without dynamic code, such as an app published with Native AOT, no copy can be emitted and T's layout is
+    /// not worked out, so T always keeps the running runtime's layout and is copied as a block of memory. In a 64-bit .NET
     /// process that is the layout above; a runtime that is not .NET may lay a structure holding a <see cref="DateTime"/>, a
     /// <see cref="decimal"/>, or a <see cref="bool"/> or <see cref="char"/> in an explicit layout another way, which is not
     /// checked. A 32-bit process lays some structures out another way, so there every T is refused with a
@@ -485,8 +485,8 @@ namespace SharedMemory
         static FastStructure()
         {
 #if NETCORE
-            // Without dynamic code, as in an app published with Native AOT, T's fields cannot be read: the app keeps no record
-            // of them for reflection. So T keeps the layout this runtime gives it, copied as a block.
+            // Without dynamic code no copy can be emitted, and an app published with Native AOT keeps no record of T's fields
+            // for reflection. So T's layout is not worked out: T keeps the layout this runtime gives it, copied as a block.
 #if NETCORE2_0
             // .NET Standard 2.0 has neither of the runtime's two questions, so this build asks its own
             if (!DynamicCode.IsSupported)
