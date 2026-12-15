@@ -789,7 +789,8 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// Two readers blocked on an empty ring and one batch of two items: one wake-up, and both read, the second when it
-        /// next looks: a reader starts at most one more wait after the commit, besides the one it was in.
+        /// next looks: a reader starts at most one more wait after the commit, besides the one it was in. How long a wait is
+        /// shows before the commit, in the shortest time between two of a reader's waits.
         /// </summary>
         [TestMethod]
         public void Batch_SecondWaitingReaderGetsItsItemWithinTwoSlices()
@@ -800,14 +801,22 @@ namespace SharedMemoryTests
             using (var second = new CircularBuffer(name))
             using (var steps = new RingStepRecorder(name))
             {
-                // The waits each reader's thread has started
+                // The waits each reader's thread has started, and the shortest time from one to its next, in ms
                 var waits = new ConcurrentDictionary<int, int>();
+                var lastWait = new ConcurrentDictionary<int, long>();
+                var shortest = new ConcurrentDictionary<int, long>();
+                var watch = Stopwatch.StartNew();
                 steps.Action = step =>
                 {
-                    if (step == CircularBuffer.RingStep.Waiting)
-                        waits.AddOrUpdate(Thread.CurrentThread.ManagedThreadId, 1, (thread, count) => count + 1);
+                    if (step != CircularBuffer.RingStep.Waiting)
+                        return;
+                    int reader = Thread.CurrentThread.ManagedThreadId;
+                    long now = watch.ElapsedMilliseconds, previous;
+                    if (lastWait.TryGetValue(reader, out previous))
+                        shortest.AddOrUpdate(reader, now - previous, (thread, ms) => Math.Min(ms, now - previous));
+                    lastWait[reader] = now;
+                    waits.AddOrUpdate(reader, 1, (thread, count) => count + 1);
                 };
-                var watch = Stopwatch.StartNew();
                 var started = new CountdownEvent(2);
                 Func<CircularBuffer, Func<long>> read = ring => () =>
                 {
@@ -821,6 +830,9 @@ namespace SharedMemoryTests
                 Assert.IsTrue(started.Wait(20000), "The readers did not start");
                 Thread.Sleep(SettleTime);
                 Assert.AreEqual(2, waits.Count, "Readers waiting before the commit");
+                // A slice asks for 10 ms, which a Windows timer tick can stretch to about 31
+                Assert.IsTrue(SpinWait.SpinUntil(() => shortest.Count == 2 && shortest.Values.All(ms => ms <= 40), 2000),
+                    "Shortest wait of each reader, in ms: " + String.Join(", ", shortest.Values));
 
                 long committed = watch.ElapsedMilliseconds;
                 CommitItems(owner, Item(0), Item(1));
