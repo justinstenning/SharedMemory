@@ -453,9 +453,9 @@ namespace SharedMemory
         public int ReadingLastMessageSize { get; private set; } = -1;
 
         /// <summary>
-        /// The total number of messages received
+        /// The total number of messages received: requests, responses, errors and cancels
         /// </summary>
-        public ulong MessagesReceived { get { return RequestsReceived + ResponsesReceived + ErrorsReceived; } }
+        public ulong MessagesReceived { get { return RequestsReceived + ResponsesReceived + ErrorsReceived + CancelsReceived; } }
 
         /// <summary>
         /// The number of request messages received
@@ -523,9 +523,9 @@ namespace SharedMemory
         public ulong IgnoredReplies { get { return (ulong)Interlocked.Read(ref ignoredReplies); } }
 
         /// <summary>
-        /// The total number of messages sent
+        /// The total number of messages sent: requests, responses, errors and cancels
         /// </summary>
-        public ulong MessagesSent { get { return RequestsSent + ResponsesSent + ErrorsSent; } }
+        public ulong MessagesSent { get { return RequestsSent + ResponsesSent + ErrorsSent + CancelsSent; } }
 
         /// <summary>
         /// The number of request messages sent
@@ -572,6 +572,30 @@ namespace SharedMemory
         /// Maximum Ticks waiting for read slot (cannot exceed 1sec)
         /// </summary>
         public long MaxWaitReadTicks { get { return Interlocked.Read(ref maxWaitReadTicks); } }
+
+        // The instance whose tables the four counts below read; null for an RpcStatistics that a program made itself
+        internal RpcBuffer rpcBuffer;
+
+        /// <summary>
+        /// The number of this end's requests that are being sent or are waiting for a response, now
+        /// </summary>
+        public int PendingRequests { get { return rpcBuffer == null ? 0 : rpcBuffer.PendingRequestCount; } }
+
+        /// <summary>
+        /// The number of requests this end is receiving that are still missing packets, now. 0 once the RpcBuffer is disposed.
+        /// </summary>
+        public int PartialRequests { get { return rpcBuffer == null ? 0 : rpcBuffer.PartialRequestCount; } }
+
+        /// <summary>
+        /// The number of requests this end has received that are waiting for their handler to start, now. Always 0 unless
+        /// <see cref="RpcBufferOptions.Dispatch"/> is <see cref="RpcDispatch.Ordered"/>.
+        /// </summary>
+        public int QueuedRequests { get { return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.queuedRequests); } }
+
+        /// <summary>
+        /// The number of handlers running now. One that was running when its RpcBuffer was disposed counts until it returns.
+        /// </summary>
+        public int RunningHandlers { get { return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.runningHandlers); } }
 
         // Messages are sent, and time out, on several threads at once, so the 64-bit values change only through Interlocked
         long bytesRead, packetsRead, requestsReceived, responsesReceived, errorsReceived;
@@ -697,7 +721,9 @@ namespace SharedMemory
         }
 
         /// <summary>
-        /// Reset all statistics
+        /// Reset all statistics, but for <see cref="ProtocolOverheadPerPacket"/>, which does not change, and
+        /// <see cref="PendingRequests"/>, <see cref="PartialRequests"/>, <see cref="QueuedRequests"/> and
+        /// <see cref="RunningHandlers"/>, which count what is under way now
         /// </summary>
         public void Reset()
         {
@@ -842,6 +868,10 @@ namespace SharedMemory
         /// Incoming requests waiting for more packets
         /// </summary>
         protected ConcurrentDictionary<ulong, RpcRequest> IncomingRequests { get; } = new ConcurrentDictionary<ulong, RpcRequest>();
+
+        // For Statistics. A message cut off by Dispose stays in its table, and none of its packets can come any more
+        internal int PendingRequestCount { get { return Requests.Count; } }
+        internal int PartialRequestCount { get { return Disposed ? 0 : IncomingRequests.Count; } }
 
         Action<ulong, byte[]> RemoteCallHandler = null;
         Func<ulong, byte[], Task> AsyncRemoteCallHandler = null;
@@ -1430,7 +1460,7 @@ namespace SharedMemory
             // naming the channel, not its election file. Nothing on Windows, which ignores the folder
             NamedMapping.CheckFolder(name, unixFolder);
 
-            Statistics = new RpcStatistics();
+            Statistics = new RpcStatistics { rpcBuffer = this };
 
             this.errorDetail = errorDetail;
             if (dispatch == RpcDispatch.Ordered)
