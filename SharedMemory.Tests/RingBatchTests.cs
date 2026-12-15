@@ -1,5 +1,6 @@
 #if !LIBRARY_NET35
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -788,7 +789,7 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// Two readers blocked on an empty ring and one batch of two items: one wake-up, and both read, the second when it
-        /// next looks.
+        /// next looks: a reader starts at most one more wait after the commit, besides the one it was in.
         /// </summary>
         [TestMethod]
         public void Batch_SecondWaitingReaderGetsItsItemWithinTwoSlices()
@@ -797,7 +798,15 @@ namespace SharedMemoryTests
             using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
             using (var first = new CircularBuffer(name))
             using (var second = new CircularBuffer(name))
+            using (var steps = new RingStepRecorder(name))
             {
+                // The waits each reader's thread has started
+                var waits = new ConcurrentDictionary<int, int>();
+                steps.Action = step =>
+                {
+                    if (step == CircularBuffer.RingStep.Waiting)
+                        waits.AddOrUpdate(Thread.CurrentThread.ManagedThreadId, 1, (thread, count) => count + 1);
+                };
                 var watch = Stopwatch.StartNew();
                 var started = new CountdownEvent(2);
                 Func<CircularBuffer, Func<long>> read = ring => () =>
@@ -811,12 +820,15 @@ namespace SharedMemoryTests
                 Task<long> one = Start(read(first)), two = Start(read(second));
                 Assert.IsTrue(started.Wait(20000), "The readers did not start");
                 Thread.Sleep(SettleTime);
+                Assert.AreEqual(2, waits.Count, "Readers waiting before the commit");
 
                 long committed = watch.ElapsedMilliseconds;
                 CommitItems(owner, Item(0), Item(1));
+                waits.Clear();
 
                 long last = Math.Max(Finish(one), Finish(two)) - committed;
                 Assert.IsTrue(last <= PromptLimit, "The second reader had its item " + last + " ms after the batch was committed");
+                Assert.IsTrue(waits.Values.All(count => count <= 1), "Waits each reader started after the commit: " + String.Join(", ", waits.Values));
                 AssertNothingToRead(owner);
             }
         }
