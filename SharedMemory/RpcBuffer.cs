@@ -1036,7 +1036,7 @@ namespace SharedMemory
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
             // thread pool hop as well
-#if NET10_0_OR_GREATER
+#if NETCORE
             // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
             // method, but not a subclass's methods for reflection to find by name.
             sendMessageOverridden = GetType() != typeof(RpcBuffer)

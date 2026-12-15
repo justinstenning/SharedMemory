@@ -117,7 +117,7 @@ namespace SharedMemory
         {
             get
             {
-#if NET10_0_OR_GREATER
+#if NETCORE
                 return Marshal.SizeOf<SharedHeader>();
 #else
                 return Marshal.SizeOf(typeof(SharedHeader));

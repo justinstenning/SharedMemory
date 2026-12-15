@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,15 +22,20 @@ namespace SharedMemoryTests.NativeAot
     /// dotnet build SharedMemory.Tests.NativeAot -c Release -p:PublishAot=false -o {jit}
     /// {aot}/SharedMemory.Tests.NativeAot --peer {jit}/SharedMemory.Tests.NativeAot.dll
     ///
+    /// -p:LibraryTargetFramework=netstandard2.1
+    ///         on both commands, compiles the program with the library's .NET Standard 2.1 build, which an app on .NET 8 or 9
+    ///         gets from the package. That build has buffers only on Windows, so on Linux and macOS the program runs the
+    ///         checks that need none and names the ones it left out.
     /// --peer  this program built for the JIT. The checks then end with an exchange between the two processes, which shows
     ///         that both keep a structure in the same bytes.
     /// </code>
-    /// Prints a line for each check, and exits with 1 if any failed.
+    /// Prints the build of the library it was compiled with, then a line for each check, and exits with 1 if any failed.
     /// </remarks>
     internal static unsafe class Program
     {
         private static int failures;
         private static string prefix;
+        private static bool buffers;
 
         private static int Main(string[] args)
         {
@@ -47,20 +54,31 @@ namespace SharedMemoryTests.NativeAot
             prefix = "aot" + Guid.NewGuid().ToString("N").Substring(0, 12);
             Console.WriteLine(Runtime());
 
-            Run("SharedArray of int", SharedArrayOfInt);
-            Run("SharedArray of a structure", SharedArrayOfStructures);
-            Run("BufferReadWrite", BufferReadWriteCopies);
-            Run("CircularBuffer of bytes", CircularBufferOfBytes);
-            Run("CircularBuffer of a structure", CircularBufferOfStructures);
-            Run("CircularBuffer subclasses", CircularBufferSubclasses);
-            Run("RpcBuffer", RpcBufferCalls);
-            Run("RpcBuffer subclass", RpcBufferSubclass);
+            // The build of the library this program was compiled with, read from the library itself
+            string library = typeof(FastStructure).Assembly.GetCustomAttribute<TargetFrameworkAttribute>()?.FrameworkName;
+            Console.WriteLine("SharedMemory built for " + (library ?? "an unknown framework"));
+            if (library == null)
+            {
+                failures++;
+                Console.WriteLine("FAIL  The library does not say which framework it was built for");
+            }
+            // The .NET Standard builds have buffers only on Windows
+            buffers = OperatingSystem.IsWindows() || library == null || !library.StartsWith(".NETStandard", StringComparison.Ordinal);
+
+            RunWithBuffers("SharedArray of int", SharedArrayOfInt);
+            RunWithBuffers("SharedArray of a structure", SharedArrayOfStructures);
+            RunWithBuffers("BufferReadWrite", BufferReadWriteCopies);
+            RunWithBuffers("CircularBuffer of bytes", CircularBufferOfBytes);
+            RunWithBuffers("CircularBuffer of a structure", CircularBufferOfStructures);
+            RunWithBuffers("CircularBuffer subclasses", CircularBufferSubclasses);
+            RunWithBuffers("RpcBuffer", RpcBufferCalls);
+            RunWithBuffers("RpcBuffer subclass", RpcBufferSubclass);
             Run("FastStructure", FastStructureCopies);
             Run("Element sizes", ElementSizes);
             Run("Refused element types", RefusedElementTypes);
-            Run("Options and TryGetInfo", OptionsAndInfo);
+            RunWithBuffers("Options and TryGetInfo", OptionsAndInfo);
             if (peer != null)
-                Run("Exchange with a JIT process", () => Exchange(peer));
+                RunWithBuffers("Exchange with a JIT process", () => Exchange(peer));
 
             Console.WriteLine(failures == 0 ? "All checks passed" : failures + " checks failed");
             return failures == 0 ? 0 : 1;
@@ -84,6 +102,17 @@ namespace SharedMemoryTests.NativeAot
                 failures++;
                 Console.WriteLine("FAIL  " + name + ": " + Describe(e));
             }
+        }
+
+        /// <summary>
+        /// A check that makes a buffer: left out, and named, where this build of the library has none.
+        /// </summary>
+        private static void RunWithBuffers(string name, Action check)
+        {
+            if (buffers)
+                Run(name, check);
+            else
+                Console.WriteLine("SKIP  " + name + ": this build of the library has buffers only on Windows");
         }
 
         private static string Describe(Exception e)
