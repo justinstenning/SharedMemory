@@ -575,29 +575,41 @@ namespace SharedMemory
         /// </summary>
         public long MaxWaitReadTicks { get { return Interlocked.Read(ref maxWaitReadTicks); } }
 
-        // The instance whose tables the four counts below read; null for an RpcStatistics that a program made itself
-        internal RpcBuffer rpcBuffer;
+        // The instance whose tables the four counts below read; null for an RpcStatistics that a program made itself. Weak, so
+        // that a program that keeps the statistics does not keep the RpcBuffer and its handler too. One that has been collected
+        // was disposed and has no handler running, so its counts are all 0
+        internal WeakReference<RpcBuffer> rpcBufferReference;
+
+        RpcBuffer Instance
+        {
+            get
+            {
+                RpcBuffer rpcBuffer = null;
+                rpcBufferReference?.TryGetTarget(out rpcBuffer);
+                return rpcBuffer;
+            }
+        }
 
         /// <summary>
         /// The number of this end's requests that are being sent or are waiting for a response, now
         /// </summary>
-        public int PendingRequests { get { return rpcBuffer == null ? 0 : rpcBuffer.PendingRequestCount; } }
+        public int PendingRequests { get { return Instance?.PendingRequestCount ?? 0; } }
 
         /// <summary>
         /// The number of requests this end is receiving that are still missing packets, now. 0 once the RpcBuffer is disposed.
         /// </summary>
-        public int PartialRequests { get { return rpcBuffer == null ? 0 : rpcBuffer.PartialRequestCount; } }
+        public int PartialRequests { get { return Instance?.PartialRequestCount ?? 0; } }
 
         /// <summary>
         /// The number of requests this end has received that are waiting for their handler to start, now. Always 0 unless
         /// <see cref="RpcBufferOptions.Dispatch"/> is <see cref="RpcDispatch.Ordered"/>.
         /// </summary>
-        public int QueuedRequests { get { return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.queuedRequests); } }
+        public int QueuedRequests { get { var rpcBuffer = Instance; return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.queuedRequests); } }
 
         /// <summary>
         /// The number of handlers running now. One that was running when its RpcBuffer was disposed counts until it returns.
         /// </summary>
-        public int RunningHandlers { get { return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.runningHandlers); } }
+        public int RunningHandlers { get { var rpcBuffer = Instance; return rpcBuffer == null ? 0 : Volatile.Read(ref rpcBuffer.runningHandlers); } }
 
         // Messages are sent, and time out, on several threads at once, so the 64-bit values change only through Interlocked
         long bytesRead, packetsRead, requestsReceived, responsesReceived, errorsReceived;
@@ -1472,7 +1484,7 @@ namespace SharedMemory
             // naming the channel, not its election file. Nothing on Windows, which ignores the folder
             NamedMapping.CheckFolder(name, unixFolder);
 
-            Statistics = new RpcStatistics { rpcBuffer = this };
+            Statistics = new RpcStatistics { rpcBufferReference = new WeakReference<RpcBuffer>(this) };
 
             this.errorDetail = errorDetail;
             this.messageSent = messageSent;

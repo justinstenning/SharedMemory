@@ -24,6 +24,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -161,6 +162,34 @@ namespace SharedMemoryTests
             var statistics = new RpcStatistics();
 
             Assert.AreEqual("0, 0, 0, 0", $"{statistics.PendingRequests}, {statistics.PartialRequests}, {statistics.QueuedRequests}, {statistics.RunningHandlers}");
+        }
+
+        [TestMethod]
+        public void StatisticsKeptAfterDispose_DoNotKeepTheRpcBuffer()
+        {
+            var rpc = MakeAndDispose(name, out RpcStatistics statistics);
+
+            var freed = WaitUntil(() =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                return !rpc.IsAlive;
+            }, 5000);
+
+            Assert.AreEqual("freed True; posts sent 1, pending 0, partial 0, queued 0, running 0",
+                $"freed {freed}; posts sent {statistics.PostsSent}, pending {statistics.PendingRequests}, partial {statistics.PartialRequests}, " +
+                $"queued {statistics.QueuedRequests}, running {statistics.RunningHandlers}");
+        }
+
+        // A method of its own, so that no local of the test's keeps the RpcBuffer
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference MakeAndDispose(string name, out RpcStatistics statistics)
+        {
+            var rpc = new RpcBuffer(name, Options(RpcDispatch.Ordered));
+            rpc.Post(new byte[] { 1 });
+            statistics = rpc.Statistics;
+            rpc.Dispose();
+            return new WeakReference(rpc);
         }
 
         [TestMethod]
