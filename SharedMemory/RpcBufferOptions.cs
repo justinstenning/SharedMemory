@@ -65,9 +65,57 @@ namespace SharedMemory
     }
 
     /// <summary>
+    /// One message an <see cref="RpcBuffer"/> sent, or tried to send, as its <see cref="RpcBufferOptions.MessageSent"/> callback
+    /// sees it.
+    /// </summary>
+    public readonly struct RpcMessageInfo
+    {
+        internal RpcMessageInfo(MessageType type, ulong messageId, ulong responseId, byte[] payload, bool isPost, bool sent)
+        {
+            Type = type;
+            MessageId = messageId;
+            ResponseId = responseId;
+            Payload = payload;
+            IsPost = isPost;
+            Sent = sent;
+        }
+
+        /// <summary>
+        /// The message's type.
+        /// </summary>
+        public MessageType Type { get; }
+
+        /// <summary>
+        /// The message's id.
+        /// </summary>
+        public ulong MessageId { get; }
+
+        /// <summary>
+        /// For a response or an error, the id of the request it answers; for a cancel, the id of the request it cancels;
+        /// otherwise 0.
+        /// </summary>
+        public ulong ResponseId { get; }
+
+        /// <summary>
+        /// The message's payload, or null if it has none. It is the array the sender was given: do not change it.
+        /// </summary>
+        public byte[] Payload { get; }
+
+        /// <summary>
+        /// Whether the message is a request sent by <see cref="RpcBuffer.Post"/>, which asks for no reply.
+        /// </summary>
+        public bool IsPost { get; }
+
+        /// <summary>
+        /// Whether the whole message was written to the channel.
+        /// </summary>
+        public bool Sent { get; }
+    }
+
+    /// <summary>
     /// Options for an <see cref="RpcBuffer"/> channel, passed to its constructors that take options: the sizes of the channel's two
-    /// circular buffers, on Linux and macOS the folder of its files, how this end runs its handler, and what it tells the other
-    /// end when its handler throws or its own calls stop waiting.
+    /// circular buffers, on Linux and macOS the folder of its files, how this end runs its handler, what it tells the other
+    /// end when its handler throws or its own calls stop waiting, and a method to call for each message it sends.
     /// </summary>
     /// <remarks>
     /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything, but for
@@ -75,8 +123,9 @@ namespace SharedMemory
     /// constructors. The defaults give what the constructors without options do.</para>
     /// <para>Only the channel's owner, the first instance on it, uses <see cref="BufferCapacity"/> and <see cref="BufferNodeCount"/>:
     /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>: on Linux and macOS they meet only when both
-    /// give the same folder, or both give none. <see cref="Dispatch"/>, <see cref="ErrorDetail"/> and
-    /// <see cref="RemoteCancel"/> apply to the end that sets them, owner or opener, and the two ends need not agree.</para>
+    /// give the same folder, or both give none. <see cref="Dispatch"/>, <see cref="ErrorDetail"/>,
+    /// <see cref="RemoteCancel"/> and <see cref="MessageSent"/> apply to the end that sets them, owner or opener, and the two ends
+    /// need not agree.</para>
     /// </remarks>
     public class RpcBufferOptions
     {
@@ -163,5 +212,25 @@ namespace SharedMemory
         /// answers with, and counts it in <see cref="RpcStatistics.IgnoredReplies"/>.</para>
         /// </remarks>
         public bool RemoteCancel { get; set; }
+
+        /// <summary>
+        /// Called once for every message this end sends: requests, posts, responses, errors and cancels. The default is null.
+        /// Do not give it an async lambda: nothing catches what one throws, and that ends the process.
+        /// </summary>
+        /// <remarks>
+        /// <para>The call comes after the message's last packet is written, or once the message could not be sent
+        /// (<see cref="RpcMessageInfo.Sent"/> is then false). It comes on the thread that sent the message, so calls for different
+        /// messages can run at the same time. For a request, the response can arrive before or during the call.</para>
+        /// <para>A message that this end gives up before trying to write it gets no call: a handler's reply once this instance is
+        /// disposed or the channel closed, and a cancel dropped behind one that found no room.</para>
+        /// <para>Keep it short. The call or <see cref="RpcBuffer.Post"/> that sent the message does not go on until it returns, and
+        /// a call's timeout runs meanwhile. One thread sends all of an instance's cancels, so while the callback handles one, the
+        /// cancels behind it wait. With <see cref="RpcDispatch.Ordered"/>, the next handler waits until the callback for the reply
+        /// before it returns, so the callback must not wait for a call that needs this end's handler. Other sends go on
+        /// meanwhile.</para>
+        /// <para>An exception it throws is dropped, since the message has already gone. A message that the callback itself sends
+        /// calls it again.</para>
+        /// </remarks>
+        public Action<RpcMessageInfo> MessageSent { get; set; }
     }
 }

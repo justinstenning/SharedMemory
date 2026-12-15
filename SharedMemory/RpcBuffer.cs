@@ -828,6 +828,7 @@ namespace SharedMemory
         private readonly int msgBufferLength; // The amount of room left in the node after protocol header
         private readonly bool sendMessageOverridden;
         private readonly RpcErrorDetail errorDetail; // what this end tells the other when its handler throws
+        private readonly Action<RpcMessageInfo> messageSent; // the program's, called for each message sent; null if it gave none
 
         // The send loop's packet, which writePacket writes into a node of the write buffer: its header, which says where its
         // bytes are in the message, its hints, which go in only if the header has room for them, and the message. Only the holder of the send lock sets or reads them, and writePacket runs
@@ -1354,7 +1355,7 @@ namespace SharedMemory
         /// thread that reads requests starts.
         /// </summary>
         private RpcBuffer(string name, RpcBufferOptions options, bool handlerTakesToken) :
-            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options), handlerTakesToken, options.RemoteCancel)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options), handlerTakesToken, options.RemoteCancel, options.MessageSent)
         {
         }
 
@@ -1425,7 +1426,7 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None, handlerTakesToken: false, remoteCancel: false)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None, handlerTakesToken: false, remoteCancel: false, messageSent: null)
         {
         }
 
@@ -1435,9 +1436,10 @@ namespace SharedMemory
         /// is <see cref="RpcBufferOptions.Dispatch"/> and <paramref name="errorDetail"/> <see cref="RpcBufferOptions.ErrorDetail"/>,
         /// or <see cref="RpcDispatch.Concurrent"/> and <see cref="RpcErrorDetail.None"/> for today's.
         /// <paramref name="handlerTakesToken"/> is whether the handler takes a cancellation token, and <paramref name="remoteCancel"/>
-        /// <see cref="RpcBufferOptions.RemoteCancel"/>, or false for today's.
+        /// <see cref="RpcBufferOptions.RemoteCancel"/>, or false for today's. <paramref name="messageSent"/> is
+        /// <see cref="RpcBufferOptions.MessageSent"/>, or null for today's.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail, bool handlerTakesToken, bool remoteCancel)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail, bool handlerTakesToken, bool remoteCancel, Action<RpcMessageInfo> messageSent)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1463,6 +1465,7 @@ namespace SharedMemory
             Statistics = new RpcStatistics { rpcBuffer = this };
 
             this.errorDetail = errorDetail;
+            this.messageSent = messageSent;
             if (dispatch == RpcDispatch.Ordered)
             {
                 handlerQueue = new Queue<RpcRequest>();
@@ -1722,13 +1725,7 @@ namespace SharedMemory
             }
             ThrowIfDisposedOrShutdown();
 
-            if (WriteMessage(MessageType.RpcRequest, 0, RpcPacketHeader.NoReply, NextMessageId(noReply: true), args, 0, timeoutMs, Stopwatch.GetTimestamp()) != RpcResponseStatus.Ok)
-            {
-                return false;
-            }
-            Statistics.MessageSent(MessageType.RpcRequest, args?.Length ?? 0);
-            Statistics.PostSent();
-            return true;
+            return WriteMessage(MessageType.RpcRequest, 0, RpcPacketHeader.NoReply, NextMessageId(noReply: true), args, 0, timeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok;
         }
 
         async Task<RpcResponse> SendMessage(RpcRequest request, byte[] payload, int timeout = defaultTimeoutMs, CancellationToken cancellationToken = default)
@@ -1774,11 +1771,6 @@ namespace SharedMemory
                     // A request that was not sent gets no response
                     Requests.TryRemove(msgId, out RpcRequest unsent);
                 }
-            }
-
-            if (success)
-            {
-                Statistics.MessageSent(msgType, payload?.Length ?? 0);
             }
 
             if (success && msgType == MessageType.RpcRequest)
@@ -1927,11 +1919,7 @@ namespace SharedMemory
                     // The ring could not be written: no cancel can be sent, and none is waited for
                 }
 
-                if (sent == RpcResponseStatus.Ok)
-                {
-                    Statistics.MessageSent(MessageType.Cancel, 0);
-                }
-                else
+                if (sent != RpcResponseStatus.Ok)
                 {
                     lock (cancelsToSend)
                     {
@@ -1941,10 +1929,47 @@ namespace SharedMemory
             }
         }
 
+        // Sends a message: writes its packets, counts it if they were all written, and tells the program's MessageSent. Every
+        // message this end sends passes here once, whatever sends it. Returns what WritePackets does
+        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        {
+            var sent = RpcResponseStatus.Failed; // if writing it throws
+            var isPost = (hints & RpcPacketHeader.NoReply) != 0;
+            try
+            {
+                sent = WritePackets(msgType, flags, hints, msgId, msg, responseMsgId, timeout, sending);
+                if (sent == RpcResponseStatus.Ok)
+                {
+                    Statistics.MessageSent(msgType, msg?.Length ?? 0);
+                    if (isPost)
+                    {
+                        Statistics.PostSent();
+                    }
+                }
+                return sent;
+            }
+            finally
+            {
+                // After the send lock is let go, so that a callback that takes long holds up no other send. Only a send made
+                // inside another's wait for room, on an STA thread, still has the outer one's lock
+                if (messageSent != null)
+                {
+                    try
+                    {
+                        messageSent(new RpcMessageInfo(msgType, msgId, responseMsgId, msg, isPost, sent == RpcResponseStatus.Ok));
+                    }
+                    catch (Exception)
+                    {
+                        // The message has gone, or has failed for a reason of its own, whatever its callback does
+                    }
+                }
+            }
+        }
+
         // Writes a message's packets. Returns Ok once the whole message is in the channel; TimedOut if the send lock or room
         // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it. Hints go
         // in every packet, after a header that is longer for them; with none, the header is 32 bytes
-        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        RpcResponseStatus WritePackets(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
         {
             // Dispose sets the property to null, and closes the buffer only under the send lock
             var writeBuffer = WriteBuffer;
@@ -2560,13 +2585,7 @@ namespace SharedMemory
         // not see it
         void StartNotUnderstoodReply(ulong msgId)
         {
-            Task.Run(() =>
-            {
-                if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, 0, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
-                {
-                    Statistics.MessageSent(MessageType.ErrorInRpc, 0);
-                }
-            });
+            Task.Run(() => WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.NotUnderstood, 0, NextMessageId(), null, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()));
         }
 
         // Drops the message of a packet that could not be handled, and fails the request that a dropped response answers
@@ -2699,10 +2718,7 @@ namespace SharedMemory
         void SendErrorWithDetail(ulong msgId, Exception exception)
         {
             var text = ErrorText(exception, errorDetail == RpcErrorDetail.Full, msgBufferLength);
-            if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, 0, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
-            {
-                Statistics.MessageSent(MessageType.ErrorInRpc, text.Length);
-            }
+            WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, 0, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp());
         }
 
         // An exception's text as UTF-8, with no byte-order mark: its type and message, or with full its ToString(). At most

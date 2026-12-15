@@ -311,7 +311,7 @@ namespace SharedMemoryTests
         /// taken as RpcBuffer takes it; on Linux and macOS a buffer under the election file's name, since RpcBuffer creates that
         /// file as a buffer's file is created.
         /// </summary>
-        static IDisposable HoldOwnerRole(string electionName)
+        internal static IDisposable HoldOwnerRole(string electionName)
         {
 #if NET
             if (!OperatingSystem.IsWindows())
