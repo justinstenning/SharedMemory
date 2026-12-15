@@ -483,6 +483,12 @@ namespace SharedMemory
                     }
                     else if (IsOwnerOfSharedMemory)
                         SetReady();
+#if NET46Plus
+                    // Last, once nothing can refuse the buffer, and after the ready flag, so that a long touch never keeps a
+                    // waiting opener from it
+                    if (options.PreTouch)
+                        TouchPages();
+#endif
                     return true;
                 }
             }
@@ -1236,6 +1242,36 @@ namespace SharedMemory
             if (length > limit - bufferPosition)
                 throw new ArgumentException("There are not enough bytes remaining in the buffer for " + length + " bytes at position " + bufferPosition + ": the buffer holds " + limit + " bytes.", paramName);
         }
+
+#if NET46Plus
+        /// <summary>
+        /// Uses every page of this instance's view once, the shared header's included, so that this process has all of the
+        /// buffer's memory before its first read or write: <see cref="SharedMemoryOptions.PreTouchPages"/>.
+        /// </summary>
+        /// <remarks>
+        /// Each touch adds zero to the first four bytes of a page with an interlocked instruction. That is a write to the
+        /// processor, so the operating system gives the process a page it can write to, where a read can leave the
+        /// first write to each page with more to do. It stores the value it read in the same atomic step, so a write by another thread or
+        /// process is never undone: it lands before the add or after it. Pages are at least 4,096 bytes everywhere the library
+        /// runs, and where they are larger a page is touched more than once. The view starts on a page boundary and its last
+        /// page is mapped whole, so the four bytes are inside the mapping even where the buffer ends within them.
+        /// </remarks>
+        private void TouchPages()
+        {
+            if (!TryEnter())
+                return;
+            try
+            {
+                long size = SharedMemorySize;
+                for (long offset = 0; offset < size; offset += 4096)
+                    Interlocked.Add(ref *(int*)(ViewPtr + offset), 0);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
 
         /// <summary>
         /// How many bytes from <see cref="BufferStartPtr"/> reads and writes may reach: <see cref="BufferSize"/>. An opener that read
