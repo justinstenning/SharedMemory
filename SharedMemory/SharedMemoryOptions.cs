@@ -129,6 +129,27 @@ namespace SharedMemory
         /// <para>Windows checks the value and otherwise ignores it.</para>
         /// </remarks>
         public string UnixDirectory { get; set; }
+
+#if NET46Plus
+        /// <summary>
+        /// Whether the constructor touches every page of the buffer before it returns, so that this process has all of the
+        /// buffer's memory from the start and its first reads and writes do not wait for it. The default is false.
+        /// </summary>
+        /// <remarks>
+        /// <para>An operating system gives a process a buffer's memory one page at a time, the first time the process uses each
+        /// page, and that first use takes longer than the ones after it. With this set, the constructor uses every page once
+        /// itself. It changes nothing in the buffer, so it is safe on a buffer that other processes are already reading and
+        /// writing.</para>
+        /// <para>It applies to the instance it is passed to, whether that instance creates the buffer or opens it. Each process
+        /// that opens a buffer gets its pages separately, so set it in every process whose first reads and writes matter.</para>
+        /// <para>The constructor takes longer, in proportion to the buffer's size, and <see cref="OpenTimeout"/> and
+        /// <see cref="OpenCancellationToken"/> do not cut it short. The buffer's whole size then counts as memory in use from
+        /// the start, where otherwise only the pages a process has used do.</para>
+        /// <para>In the .NET Framework 4.6 and later, .NET Standard and .NET 10 builds. Not in the .NET Framework 3.5, 4.0 and
+        /// 4.5 builds.</para>
+        /// </remarks>
+        public bool PreTouchPages { get; set; }
+#endif
     }
 
     /// <summary>
@@ -182,7 +203,21 @@ namespace SharedMemory
         /// </summary>
         internal readonly string Folder;
 
-#if NET40Plus
+#if NET46Plus
+        /// <summary>
+        /// Whether the open touches every page of its view before it returns: <see cref="SharedMemoryOptions.PreTouchPages"/>.
+        /// </summary>
+        internal readonly bool PreTouch;
+
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder, bool preTouch)
+        {
+            Mode = mode;
+            TimeoutMilliseconds = timeout;
+            Token = token;
+            Folder = folder;
+            PreTouch = preTouch;
+        }
+#elif NET40Plus
         private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder)
         {
             Mode = mode;
@@ -233,7 +268,12 @@ namespace SharedMemory
             // Only checked here: the folder itself is looked at by the backend that uses it, each time it makes or opens a file
             string folder = UnixFiles.Folder(options.UnixDirectory);
 
-#if NET40Plus
+#if NET46Plus
+            bool preTouch = options.PreTouchPages;
+            CancellationToken token = options.OpenCancellationToken;
+            token.ThrowIfCancellationRequested();
+            return new OpenOptions(mode, timeout, token, folder, preTouch);
+#elif NET40Plus
             CancellationToken token = options.OpenCancellationToken;
             token.ThrowIfCancellationRequested();
             return new OpenOptions(mode, timeout, token, folder);
@@ -245,7 +285,9 @@ namespace SharedMemory
         /// <summary>
         /// The options of the constructors without options.
         /// </summary>
-#if NET40Plus
+#if NET46Plus
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null, false);
+#elif NET40Plus
         internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null);
 #else
         internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, null);
