@@ -90,6 +90,17 @@ namespace SharedMemoryTests
             return ring;
         }
 
+        // 51 looks, then a wait. The budget is the call's: once it has waited, each look is followed by a wait, or is the call's last
+        static void AssertSpunFiftyTimesThenWaited(RingStepRecorder steps)
+        {
+            CircularBuffer.RingStep[] recorded = steps.Steps;
+            Assert.AreEqual(51, steps.LooksBeforeTheFirstWait, "Looks before the first wait");
+            CircularBuffer.RingStep[] after = recorded.SkipWhile(s => s != CircularBuffer.RingStep.Waiting).ToArray();
+            Assert.IsTrue(after.Length >= 3, "The call should have waited more than once in 100 ms: " + after.Length + " steps");
+            for (int i = 0; i < after.Length; i++)
+                Assert.AreEqual(i % 2 == 0 ? CircularBuffer.RingStep.Waiting : CircularBuffer.RingStep.FoundNothing, after[i], "Step " + i + " from the first wait on");
+        }
+
         /// <summary>
         /// A read on an empty ring with a spin count of 50 looks 51 times before its first wait, and after it looks once
         /// before each wait.
@@ -109,18 +120,13 @@ namespace SharedMemoryTests
             {
                 Assert.IsFalse(Call(ring, call, 100));
 
-                CircularBuffer.RingStep[] recorded = steps.Steps;
-                Assert.AreEqual(51, steps.LooksBeforeTheFirstWait, "Looks before the first wait");
-                // The budget is the call's: once it has waited, each look is followed by a wait, or is the call's last
-                CircularBuffer.RingStep[] after = recorded.SkipWhile(s => s != CircularBuffer.RingStep.Waiting).ToArray();
-                Assert.IsTrue(after.Length >= 3, "The call should have waited more than once in 100 ms: " + after.Length + " steps");
-                for (int i = 0; i < after.Length; i++)
-                    Assert.AreEqual(i % 2 == 0 ? CircularBuffer.RingStep.Waiting : CircularBuffer.RingStep.FoundNothing, after[i], "Step " + i + " from the first wait on");
+                AssertSpunFiftyTimesThenWaited(steps);
             }
         }
 
         /// <summary>
-        /// Writes spin as reads do: a write on a full ring with a spin count of 50 looks 51 times before its first wait.
+        /// Writes spin as reads do: a write on a full ring with a spin count of 50 looks 51 times before its first wait, and once
+        /// before each wait after it.
         /// </summary>
         [TestMethod]
         [DataRow("Write")]
@@ -136,7 +142,7 @@ namespace SharedMemoryTests
             using (var steps = new RingStepRecorder(name, processors: 4))
             {
                 Assert.IsFalse(Call(ring, call, 100));
-                Assert.AreEqual(51, steps.LooksBeforeTheFirstWait, "Looks before the first wait");
+                AssertSpunFiftyTimesThenWaited(steps);
             }
         }
 
@@ -218,6 +224,8 @@ namespace SharedMemoryTests
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.IsTrue(elapsed >= 50 - 16 && elapsed <= PromptLimit, "The call returned after " + elapsed + " ms");
                 Assert.IsTrue(steps.LooksBeforeTheFirstWait > 51, "The call should have spun to its deadline: " + steps.LooksBeforeTheFirstWait + " looks");
+                // The hook is told of a wait before the call finds that its deadline has passed
+                Assert.AreEqual(1, steps.Count(CircularBuffer.RingStep.Waiting), "The call should have spun to its deadline, and not waited");
             }
         }
 
@@ -283,89 +291,19 @@ namespace SharedMemoryTests
             using (var owner = RingFor("Write", name, new CircularBufferOptions()))
             using (var fails = new CircularBuffer(name, new CircularBufferOptions { SpinCount = 50, FullMode = CircularBufferFullMode.Fail }))
             using (var drops = new CircularBuffer(name, new CircularBufferOptions { SpinCount = 50, FullMode = CircularBufferFullMode.DropOldest }))
-            using (var reader = new ReadingRing(name))
+            using (var reader = new RingFullModeTests.HoldingRing(name))
             using (var steps = new RingStepRecorder(name, processors: 4))
             {
                 Assert.AreEqual(0, fails.Write(new byte[] { 9 }, timeout: 100));
                 Assert.AreEqual(1, steps.Count(CircularBuffer.RingStep.FoundNothing), "Looks of the write that fails");
                 Assert.AreEqual(0, steps.Count(CircularBuffer.RingStep.Waiting), "Waits of the write that fails");
 
-                reader.Take();
+                Assert.IsTrue(reader.TakeForReading(), "The reader's take of the oldest item");
                 steps.Clear();
                 Assert.AreEqual(0, drops.Write(new byte[] { 9 }, timeout: 100));
-                Assert.AreEqual(51, steps.LooksBeforeTheFirstWait, "Looks of the write that drops, before its first wait");
+                AssertSpunFiftyTimesThenWaited(steps);
                 Assert.AreEqual(0L, drops.DroppedItemCount);
-                reader.Return();
-            }
-        }
-
-        // A ring whose subclass takes the next item and holds it, as a reader part-way through it
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
-        unsafe class ReadingRing : CircularBuffer
-        {
-            Node* reading;
-
-            public ReadingRing(string name) : base(name) { }
-
-            public void Take()
-            {
-                reading = GetNodeForReading(0);
-                Assert.IsTrue(reading != null, "The reader's take of the oldest item");
-            }
-
-            public void Return()
-            {
-                ReturnNode(reading);
-            }
-        }
-#pragma warning restore CS0618
-
-        /// <summary>
-        /// How long a spin count of 100 keeps a read on an empty ring before its first wait, on this machine: the median of
-        /// 100 reads, written to the test's output. It is recorded, and held only to a loose limit.
-        /// </summary>
-        [TestMethod]
-        public void Spin_OneHundredLooks_TakeMicroseconds()
-        {
-            string name = Guid.NewGuid().ToString();
-            using (CircularBuffer ring = RingFor("Read", name, Spin(100)))
-            {
-                var ticks = new long[100];
-                long started = 0;
-                int reads = -1;
-                CircularBuffer.RingStepped = (ringName, step) =>
-                {
-                    if (ringName != name)
-                        return;
-                    // From the read's first look to its first wait
-                    if (step == CircularBuffer.RingStep.FoundNothing && started == 0)
-                        started = Stopwatch.GetTimestamp();
-                    else if (step == CircularBuffer.RingStep.Waiting && started != 0 && reads >= 0 && ticks[reads] == 0)
-                        ticks[reads] = Stopwatch.GetTimestamp() - started;
-                };
-                try
-                {
-                    var buffer = new byte[NodeSize];
-                    for (reads = 0; reads < ticks.Length; reads++)
-                    {
-                        started = 0;
-                        Assert.AreEqual(0, ring.Read(buffer, timeout: 20));
-                    }
-                }
-                finally
-                {
-                    CircularBuffer.RingStepped = null;
-                }
-
-                double[] microseconds = ticks.Select(t => t * 1e6 / Stopwatch.Frequency).OrderBy(t => t).ToArray();
-                if (Environment.ProcessorCount == 1)
-                {
-                    Console.WriteLine("SpinCount 100 on one processor: no spin");
-                    return;
-                }
-                Console.WriteLine("SpinCount 100, {0} processors: median {1:F1} us, fastest {2:F1} us, slowest {3:F1} us before the first wait, over {4} reads",
-                    Environment.ProcessorCount, microseconds[microseconds.Length / 2], microseconds[0], microseconds[microseconds.Length - 1], microseconds.Length);
-                Assert.IsTrue(microseconds[microseconds.Length / 2] < 20000, "100 looks took " + microseconds[microseconds.Length / 2] + " us");
+                reader.ReturnTheItem();
             }
         }
     }

@@ -38,7 +38,7 @@ namespace SharedMemoryTests
         /// A ring whose subclass takes nodes and holds them: an item part-way through being read, and nodes part-way through
         /// being written, on every library build.
         /// </summary>
-        unsafe class HoldingRing : CircularBuffer
+        internal unsafe class HoldingRing : CircularBuffer
         {
             Node* reading;
             readonly List<IntPtr> writing = new List<IntPtr>();
@@ -89,28 +89,32 @@ namespace SharedMemoryTests
             return BitConverter.GetBytes(number);
         }
 
-        // Writes a numbered item through one of the write calls, and says whether it was written
+        // Writes a numbered item through one of the write calls, and says whether it was written. A call that writes nothing must
+        // return 0 or TimedOut, and give a claim or batch that was never made
         static bool Write(CircularBuffer ring, string call, int number, int timeout)
         {
             byte[] item = Number(number);
             switch (call)
             {
                 case "Write":
-                    return ring.Write(item, timeout: timeout) == item.Length;
+                    return Written(ring.Write(item, timeout: timeout));
                 case "WriteCallback":
-                    return ring.Write(pointer =>
+                    return Written(ring.Write(pointer =>
                     {
                         Marshal.Copy(item, 0, pointer, item.Length);
                         return item.Length;
-                    }, timeout) == item.Length;
+                    }, timeout));
 #if !LIBRARY_NET35
                 case "TryWrite":
-                    return ring.TryWrite(item, TimeSpan.FromMilliseconds(timeout)) == CircularBufferStatus.Ok;
+                    return Taken(ring.TryWrite(item, TimeSpan.FromMilliseconds(timeout)));
                 case "Claim":
                 {
                     CircularBufferWriteClaim claim;
-                    if (ring.TryClaimForWriting(out claim, TimeSpan.FromMilliseconds(timeout)) != CircularBufferStatus.Ok)
+                    if (!Taken(ring.TryClaimForWriting(out claim, TimeSpan.FromMilliseconds(timeout))))
+                    {
+                        Assert.AreEqual(0, claim.Capacity, "The claim a timed-out call gave");
                         return false;
+                    }
                     try
                     {
                         Marshal.Copy(item, 0, claim.Pointer, item.Length);
@@ -125,8 +129,11 @@ namespace SharedMemoryTests
                 case "Batch":
                 {
                     CircularBufferWriteBatch batch;
-                    if (ring.TryClaimBatchForWriting(1, out batch, TimeSpan.FromMilliseconds(timeout)) != CircularBufferStatus.Ok)
+                    if (!Taken(ring.TryClaimBatchForWriting(1, out batch, TimeSpan.FromMilliseconds(timeout))))
+                    {
+                        Assert.AreEqual(0, batch.Count, "The batch a timed-out call gave");
                         return false;
+                    }
                     try
                     {
                         Marshal.Copy(item, 0, batch.GetPointer(0), item.Length);
@@ -144,6 +151,22 @@ namespace SharedMemoryTests
                     throw new ArgumentException("Unknown call: " + call);
             }
         }
+
+        static bool Written(int bytes)
+        {
+            if (bytes != 0)
+                Assert.AreEqual(4, bytes, "The bytes of a numbered item");
+            return bytes != 0;
+        }
+
+#if !LIBRARY_NET35
+        static bool Taken(CircularBufferStatus status)
+        {
+            if (status != CircularBufferStatus.Ok)
+                Assert.AreEqual(CircularBufferStatus.TimedOut, status, "The status of a write that found no node");
+            return status == CircularBufferStatus.Ok;
+        }
+#endif
 
         // The numbers of the items in the ring, in order, read until it is empty
         static int[] ReadAll(CircularBuffer ring)
@@ -274,9 +297,6 @@ namespace SharedMemoryTests
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.IsFalse(written, "A write on a full ring");
                 Assert.IsTrue(elapsed <= PromptLimit, "The write returned after " + elapsed + " ms");
-#if !LIBRARY_NET35
-                Assert.AreEqual(CircularBufferStatus.TimedOut, ring.TryWrite(Number(9), TimeSpan.FromMilliseconds(LongTimeout)), "The status of a write on a full ring");
-#endif
                 Assert.AreEqual(0L, ring.DroppedItemCount);
                 AssertHolds(ring, 1, 2, 3);
             }
@@ -329,6 +349,36 @@ namespace SharedMemoryTests
         }
 
 #if !LIBRARY_NET35
+        /// <summary>
+        /// DropOldest behind a read claim on the oldest item: the write waits its timeout and drops nothing, and once the
+        /// claim is released it writes without a drop.
+        /// </summary>
+        [TestMethod]
+        public void DropOldest_ReadClaimHeld_WaitsAndDropsNothing()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var ring = new CircularBuffer(name, NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)))
+            {
+                Fill(ring);
+                CircularBufferReadClaim claim;
+                Assert.AreEqual(CircularBufferStatus.Ok, ring.TryClaimForReading(out claim, TimeSpan.Zero));
+                try
+                {
+                    var watch = Stopwatch.StartNew();
+                    Assert.IsFalse(Write(ring, "TryWrite", 4, 200), "A write behind the claim");
+                    Assert.IsTrue(watch.ElapsedMilliseconds >= TimedLower, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+                    claim.Release();
+                    Assert.IsTrue(Write(ring, "TryWrite", 4, 0), "A write once the claim is released");
+                    Assert.AreEqual(0L, ring.DroppedItemCount);
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+                AssertHolds(ring, 2, 3, 4);
+            }
+        }
+
         /// <summary>
         /// DropOldest with no reader: each write on a full ring removes the oldest item and writes without waiting, so the
         /// ring holds the newest items, in order, and the count is the items removed.
@@ -387,7 +437,13 @@ namespace SharedMemoryTests
         /// waits its timeout, and nothing is dropped.
         /// </summary>
         [TestMethod]
-        public void DropOldest_ReadInProgress_WaitsAndDropsNothing()
+        [DataRow("Write")]
+#if !LIBRARY_NET35
+        [DataRow("TryWrite")]
+        [DataRow("Claim")]
+        [DataRow("Batch")]
+#endif
+        public void DropOldest_ReadInProgress_WaitsAndDropsNothing(string call)
         {
             string name = Guid.NewGuid().ToString();
             using (var ring = new CircularBuffer(name, NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)))
@@ -397,7 +453,7 @@ namespace SharedMemoryTests
                 Assert.IsTrue(reader.TakeForReading(), "The reader's take of item 1");
 
                 var watch = Stopwatch.StartNew();
-                Assert.IsFalse(Write(ring, "Write", 4, 200), "A write behind a read in progress");
+                Assert.IsFalse(Write(ring, call, 4, 200), "A write behind a read in progress");
                 Assert.IsTrue(watch.ElapsedMilliseconds >= TimedLower, "The write returned after " + watch.ElapsedMilliseconds + " ms");
                 Assert.AreEqual(0L, ring.DroppedItemCount);
 
@@ -412,7 +468,13 @@ namespace SharedMemoryTests
         /// nothing is dropped.
         /// </summary>
         [TestMethod]
-        public void DropOldest_ReadFinishesDuringTheWait_WritesWithoutADrop()
+        [DataRow("Write")]
+#if !LIBRARY_NET35
+        [DataRow("TryWrite")]
+        [DataRow("Claim")]
+        [DataRow("Batch")]
+#endif
+        public void DropOldest_ReadFinishesDuringTheWait_WritesWithoutADrop(string call)
         {
             string name = Guid.NewGuid().ToString();
             using (var ring = new CircularBuffer(name, NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)))
@@ -427,7 +489,7 @@ namespace SharedMemoryTests
                 Task<bool> writer = Start(() =>
                 {
                     started.Set();
-                    bool written = Write(ring, "Write", 4, LongTimeout);
+                    bool written = Write(ring, call, 4, LongTimeout);
                     returned = watch.ElapsedMilliseconds;
                     return written;
                 });
@@ -546,7 +608,8 @@ namespace SharedMemoryTests
                 int taken = 0;
                 steps.Action = step =>
                 {
-                    if (step == CircularBuffer.RingStep.Dropped)
+                    // Not for ever, should the write not stop
+                    if (step == CircularBuffer.RingStep.Dropped && taken < 3 * NodeCount)
                         Assert.IsTrue(Write(other, "Write", 100 + taken++, 0), "The other writer's take of the freed node");
                 };
 
@@ -560,6 +623,35 @@ namespace SharedMemoryTests
                 // Items 1 to 3 went, and the first the other writer wrote
                 steps.Action = null;
                 AssertHolds(ring, 101, 102, 103);
+            }
+        }
+
+        /// <summary>
+        /// A write whose freed node is taken by another writer, and which looks again after its deadline, drops nothing more.
+        /// </summary>
+        [TestMethod]
+        public void DropOldest_PastItsDeadline_DropsNothingMore()
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var ring = new CircularBuffer(name, NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)))
+            using (var other = new CircularBuffer(name))
+            using (var steps = new RingStepRecorder(name))
+            {
+                Fill(ring);
+                int taken = 0;
+                steps.Action = step =>
+                {
+                    if (step != CircularBuffer.RingStep.Dropped || taken >= 3 * NodeCount)
+                        return;
+                    Assert.IsTrue(Write(other, "Write", 100 + taken++, 0), "The other writer's take of the freed node");
+                    Thread.Sleep(100);
+                };
+
+                Assert.IsFalse(Write(ring, "Write", 9, 50), "A write that loses the node it freed, past its deadline");
+                Assert.AreEqual(1, steps.Count(CircularBuffer.RingStep.Dropped), "Drops of one write");
+                Assert.AreEqual(1L, ring.DroppedItemCount);
+                steps.Action = null;
+                AssertHolds(ring, 2, 3, 100);
             }
         }
 
@@ -746,6 +838,8 @@ namespace SharedMemoryTests
                     {
                         int[] last = Enumerable.Repeat(-1, writers).ToArray();
                         var buffer = new byte[8];
+                        // No reads until a writer has found the ring full, so that there is a drop to count
+                        Assert.IsTrue(SpinWait.SpinUntil(() => rings.Take(writers).Any(writerRing => writerRing.DroppedItemCount > 0), 60000), "The writers found no full ring");
                         for (int reads = 1; ; reads++)
                         {
                             bool done = Volatile.Read(ref writing) == 0;
@@ -884,6 +978,31 @@ namespace SharedMemoryTests
                     Assert.AreEqual(0L, fails.DroppedItemCount);
                 }
                 AssertHolds(ring, 2, 3, 4);
+            }
+        }
+
+        /// <summary>
+        /// The same for the spin count, of the owner and of an opener.
+        /// </summary>
+        [TestMethod]
+        public void Options_SpinCount_ReadOnce()
+        {
+            string name = Guid.NewGuid().ToString();
+            var options = new CircularBufferOptions { SpinCount = 50 };
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize, options))
+            {
+                options.SpinCount = 10;
+                using (var opener = new CircularBuffer(name, options))
+                using (var steps = new RingStepRecorder(name, processors: 4))
+                {
+                    options.SpinCount = 0;
+                    var buffer = new byte[NodeSize];
+                    Assert.AreEqual(0, owner.Read(buffer, timeout: 100));
+                    Assert.AreEqual(51, steps.LooksBeforeTheFirstWait, "The owner's looks before its first wait");
+                    steps.Clear();
+                    Assert.AreEqual(0, opener.Read(buffer, timeout: 100));
+                    Assert.AreEqual(11, steps.LooksBeforeTheFirstWait, "The opener's looks before its first wait");
+                }
             }
         }
 
