@@ -2437,6 +2437,12 @@ namespace SharedMemory
         // inside the call, and neither the read thread nor the caller of Dispose is to run it
         static void CancelHandler(CancellationTokenSource cancellation)
         {
+#if NET10_0_OR_GREATER
+            // The token is cancelled when this returns, even if every thread of the pool is busy, as when handlers that wait for
+            // their tokens hold them all. Reading the exception marks it as seen: what the program registered on the token threw
+            cancellation.CancelAsync().ContinueWith(callbacks => callbacks.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+#else
             Task.Run(() =>
             {
                 try
@@ -2448,6 +2454,7 @@ namespace SharedMemory
                     // What the program registered on the token threw
                 }
             });
+#endif
         }
 
         // Ordered dispatch: adds a complete request to the queue, and starts the pump if it is not running. The read thread

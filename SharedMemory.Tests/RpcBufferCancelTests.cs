@@ -614,6 +614,46 @@ namespace SharedMemoryTests
             }
         }
 
+#if NET10_0_OR_GREATER
+        [TestMethod]
+        public void Cancel_ReachesTheToken_WhenTheThreadPoolIsBusy()
+        {
+            // The first handler waits for its token, and more handlers than the pool has threads wait behind it for the end of the
+            // test. The pool adds a thread or two a second
+            int started = 0, cancelled = 0;
+            var release = Own(new ManualResetEventSlim());
+            var owner = Own(new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((id, payload, token) =>
+            {
+                if (payload[0] == 2)
+                {
+                    release.Wait(20000);
+                    return;
+                }
+                Volatile.Write(ref started, 1);
+                if (token.WaitHandle.WaitOne(20000))
+                {
+                    Volatile.Write(ref cancelled, 1);
+                }
+            }), Options()));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+            var first = WaitUntil(() => Volatile.Read(ref started) == 1, 5000);
+            int others = Math.Max(ThreadPool.ThreadCount, Environment.ProcessorCount) + 20;
+            for (int i = 0; i < others; i++)
+            {
+                WritePacket(toOwner, Packet(MessageType.RpcRequest, (ulong)(100 + i), 0, new byte[] { 2 }, 1, 1));
+            }
+            WritePacket(toOwner, CancelPacket(6, 5));
+            var reached = WaitUntil(() => Volatile.Read(ref cancelled) == 1, 3000);
+            var waiting = owner.CancellableHandlers > owner.runningHandlers;
+            release.Set();
+
+            Assert.AreEqual("the first started True, its token cancelled True, with handlers still waiting for a thread True",
+                $"the first started {first}, its token cancelled {reached}, with handlers still waiting for a thread {waiting}");
+        }
+#endif
+
         [TestMethod]
         public void Cancel_ForAHandlerWithoutAToken_IsIgnored()
         {
