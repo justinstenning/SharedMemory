@@ -369,7 +369,7 @@ namespace SharedMemoryTests
         public void Create_WithPreTouch_FirstWritesTakeFewPageFaults(SharedMemoryOpenMode mode)
         {
             long without;
-            using (var plain = new BufferReadWrite(Guid.NewGuid().ToString(), Large))
+            using (var plain = new BufferReadWrite(Guid.NewGuid().ToString(), Large, new SharedMemoryOptions { OpenMode = mode }))
                 without = FaultsWritingEveryPage(plain);
             ManyFaults(without);
 
@@ -385,19 +385,20 @@ namespace SharedMemoryTests
         public void Open_WithPreTouch_FirstWritesTakeFewPageFaults(bool createOrOpen)
         {
             string name = Guid.NewGuid().ToString();
+            Func<bool, BufferReadWrite> open = touch => createOrOpen
+                ? new BufferReadWrite(name, Large, new SharedMemoryOptions { OpenMode = SharedMemoryOpenMode.CreateOrOpen, PreTouchPages = touch })
+                : new BufferReadWrite(name, new SharedMemoryOptions { PreTouchPages = touch });
             using (PeerProcess peer = PeerProcess.Start())
             {
                 Assert.AreEqual("ok", peer.Send("create readwrite " + name + " " + Large));
 
                 long without;
-                using (var plain = new BufferReadWrite(name))
+                using (BufferReadWrite plain = open(false))
                     without = FaultsWritingEveryPage(plain);
                 ManyFaults(without);
 
                 long with;
-                using (BufferReadWrite touched = createOrOpen
-                    ? new BufferReadWrite(name, Large, new SharedMemoryOptions { OpenMode = SharedMemoryOpenMode.CreateOrOpen, PreTouchPages = true })
-                    : new BufferReadWrite(name, Touching()))
+                using (BufferReadWrite touched = open(true))
                 {
                     with = FaultsWritingEveryPage(touched);
                     Assert.IsFalse(touched.CreatedSharedMemory, "attached to the other process's buffer");
