@@ -334,7 +334,7 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
-        public void CreateOrOpen_WithPreTouch_TouchesWhetherItCreatedOrAttached()
+        public void CreateOrOpen_WithPreTouch_ChangesNoByte()
         {
             string name = Guid.NewGuid().ToString();
             var options = new SharedMemoryOptions { OpenMode = SharedMemoryOpenMode.CreateOrOpen, PreTouchPages = true };
@@ -364,7 +364,9 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
-        public void Create_WithPreTouch_FirstWritesTakeFewPageFaults()
+        [DataRow(SharedMemoryOpenMode.CreateNew)]
+        [DataRow(SharedMemoryOpenMode.CreateOrOpen)]
+        public void Create_WithPreTouch_FirstWritesTakeFewPageFaults(SharedMemoryOpenMode mode)
         {
             long without;
             using (var plain = new BufferReadWrite(Guid.NewGuid().ToString(), Large))
@@ -372,13 +374,15 @@ namespace SharedMemoryTests
             ManyFaults(without);
 
             long with;
-            using (var touched = new BufferReadWrite(Guid.NewGuid().ToString(), Large, Touching()))
+            using (var touched = new BufferReadWrite(Guid.NewGuid().ToString(), Large, new SharedMemoryOptions { OpenMode = mode, PreTouchPages = true }))
                 with = FaultsWritingEveryPage(touched);
             FewFaults(with);
         }
 
         [TestMethod]
-        public void Open_WithPreTouch_FirstWritesTakeFewPageFaults()
+        [DataRow(false)]
+        [DataRow(true)]
+        public void Open_WithPreTouch_FirstWritesTakeFewPageFaults(bool createOrOpen)
         {
             string name = Guid.NewGuid().ToString();
             using (PeerProcess peer = PeerProcess.Start())
@@ -391,8 +395,13 @@ namespace SharedMemoryTests
                 ManyFaults(without);
 
                 long with;
-                using (var touched = new BufferReadWrite(name, Touching()))
+                using (BufferReadWrite touched = createOrOpen
+                    ? new BufferReadWrite(name, Large, new SharedMemoryOptions { OpenMode = SharedMemoryOpenMode.CreateOrOpen, PreTouchPages = true })
+                    : new BufferReadWrite(name, Touching()))
+                {
                     with = FaultsWritingEveryPage(touched);
+                    Assert.IsFalse(touched.CreatedSharedMemory, "attached to the other process's buffer");
+                }
                 FewFaults(with);
 
                 Assert.AreEqual("ok", peer.Send("close"));
@@ -419,7 +428,7 @@ namespace SharedMemoryTests
         #region Edges
 
         [TestMethod]
-        public void OneByteBuffer_WithPreTouch_IsTouchedOnce()
+        public void OneByteBuffer_WithPreTouch_Works()
         {
             using (var buffer = new BufferReadWrite(Guid.NewGuid().ToString(), 1, Touching()))
             {
@@ -452,6 +461,44 @@ namespace SharedMemoryTests
                 }
             }
         }
+
+#if NET
+        /// <summary>
+        /// The page that holds only the buffer's last byte is touched like the others. Linux says how much of a view the
+        /// process has used; the touch is the same code on every OS.
+        /// </summary>
+        [TestMethod]
+        [OSCondition(OperatingSystems.Linux)]
+        public void BufferOneByteOverAPage_WithPreTouch_HasItsLastPage()
+        {
+            if (Environment.SystemPageSize != PageSize)
+                Assert.Inconclusive("The count below is for pages of 4,096 bytes.");
+            int size = 4 * PageSize - 16 + 1;
+            using (var touched = new BufferReadWrite(Guid.NewGuid().ToString(), size, Touching()))
+            using (var plain = new BufferReadWrite(Guid.NewGuid().ToString(), size))
+            {
+                Assert.AreEqual(5 * PageSize, UsedBytes(touched), "with a pre-touch");
+                Assert.AreEqual(PageSize, UsedBytes(plain), "without one: the shared header's page");
+            }
+        }
+
+        /// <summary>
+        /// How much of the buffer's view this process has used, from /proc/self/smaps: the Rss line of the mapping that starts at the view.
+        /// </summary>
+        static long UsedBytes(SharedBuffer buffer)
+        {
+            object pointer = typeof(SharedBuffer).GetField("ViewPtr", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(buffer);
+            string start = new IntPtr(Pointer.Unbox(pointer)).ToInt64().ToString("x") + "-";
+            bool found = false;
+            foreach (string line in File.ReadLines("/proc/self/smaps"))
+            {
+                found |= line.StartsWith(start, StringComparison.Ordinal);
+                if (found && line.StartsWith("Rss:", StringComparison.Ordinal))
+                    return 1024 * long.Parse(line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)[1]);
+            }
+            throw new InvalidOperationException("No mapping starts at " + start);
+        }
+#endif
 
         [TestMethod]
         public void MissingName_WithPreTouchAndNoWait_ThrowsAtOnce()
