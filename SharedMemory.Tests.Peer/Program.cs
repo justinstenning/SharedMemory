@@ -33,6 +33,11 @@ namespace SharedMemoryTests.Peer
     /// tryread {capacity} [{timeout ms}]
     ///                              CircularBuffer.TryRead into a byte array of that capacity, timeout 1000 by default; replies
     ///                              with the status, the length, and the bytes read as hex. Not against the .NET Framework 3.5 build
+    /// claimwrite {hex} [{timeout ms}]
+    ///                              CircularBuffer.TryClaimForWriting, the bytes copied into the node and committed, timeout 1000
+    ///                              by default; replies with the status. Not against the .NET Framework 3.5 build
+    /// claimread [{timeout ms}]     CircularBuffer.TryClaimForReading, then Release, timeout 1000 by default; replies with the
+    ///                              status, the item's length, and its bytes as hex. Not against the .NET Framework 3.5 build
     /// writestamped {count} {first} BufferReadWrite.Write of Stamped.Series(count, first) through a span, at offset 0. Against
     ///                              the builds with spans only
     /// readstamped {count}          BufferReadWrite.Read of count Stamped structures into a span, from offset 0; replies with
@@ -118,6 +123,10 @@ namespace SharedMemoryTests.Peer
                     return TryWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
                 case "tryread":
                     return TryRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
+                case "claimwrite":
+                    return ClaimWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
+                case "claimread":
+                    return ClaimRead(args.Length > 1 ? Number(args[1]) : 1000);
 #endif
 #if LIBRARY_SPANS
                 case "writestamped":
@@ -309,6 +318,44 @@ namespace SharedMemoryTests.Peer
             else
                 data = new byte[0];
             return status + " " + length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
+        }
+
+        static string ClaimWrite(byte[] data, int timeout)
+        {
+            CircularBufferWriteClaim claim;
+            CircularBufferStatus status = Ring().TryClaimForWriting(out claim, TimeSpan.FromMilliseconds(timeout));
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(data, 0, claim.Pointer, data.Length);
+                    claim.Commit(data.Length);
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+            }
+            return status.ToString();
+        }
+
+        static string ClaimRead(int timeout)
+        {
+            CircularBufferReadClaim claim;
+            CircularBufferStatus status = Ring().TryClaimForReading(out claim, TimeSpan.FromMilliseconds(timeout));
+            var data = new byte[claim.Length];
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(claim.Pointer, data, 0, data.Length);
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+            }
+            return status + " " + data.Length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
         }
 
         static CircularBuffer Ring()

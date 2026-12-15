@@ -2525,5 +2525,109 @@ namespace SharedMemory
 #endif
 
         #endregion
+
+#if NET40Plus
+        #region Claims
+
+        /// <summary>
+        /// For tests: sets the stamp of the last claim made, so that the next claims' stamps follow it.
+        /// </summary>
+        internal void SetLastClaimStamp(int stamp)
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Reserves the next free node for the caller to write one item into, in place.
+        /// </summary>
+        /// <param name="claim">The node, for <see cref="CircularBufferStatus.Ok"/>: write the item into its bytes, then call
+        /// <see cref="CircularBufferWriteClaim.Commit"/> with the item's length, or <see cref="CircularBufferWriteClaim.Abort"/>.
+        /// Otherwise a claim that was never made.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the node claimed; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was claimed.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The item is written straight into the buffer's memory, with no copy. The arguments are checked first, then the
+        /// token, before anything waits, as <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/> does.</para>
+        /// <para>Finish every claim, with <see cref="CircularBufferWriteClaim.Commit"/>,
+        /// <see cref="CircularBufferWriteClaim.Abort"/> or <see cref="CircularBufferWriteClaim.Dispose"/>. Until then the node is
+        /// the claim's: items written after it cannot be read, and once the buffer comes round to it writers find no room. An
+        /// aborted claim leaves an empty item, which readers skip; a reader using a version before 2.4.0 returns 0 for one.</para>
+        /// <para>A claim keeps the buffer's memory mapped until it is finished. <see cref="SharedBuffer.Close"/> on this instance
+        /// returns at once meanwhile, the node's bytes stay valid, and <see cref="CircularBufferWriteClaim.Commit"/> still makes
+        /// the item available to the other instances. A claim that is never finished keeps the memory mapped for the life of the
+        /// process.</para>
+        /// <para>A claim meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
+        /// does: a call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A write claim may then
+        /// hold a node while the buffer is full, one a reader may still be reading. If two live claims are given the same node
+        /// this way, the first is no longer live: its <see cref="CircularBufferWriteClaim.Commit"/> throws
+        /// <see cref="InvalidOperationException"/>, its <see cref="CircularBufferWriteClaim.Abort"/> does nothing, and this
+        /// instance's memory stays mapped until the process ends.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimForWriting(out CircularBufferWriteClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        /// <summary>
+        /// Takes the next item for the caller to read in place.
+        /// </summary>
+        /// <param name="claim">The item, for <see cref="CircularBufferStatus.Ok"/>: read its bytes,
+        /// <see cref="CircularBufferReadClaim.Length"/> of them, then call <see cref="CircularBufferReadClaim.Release"/>.
+        /// Otherwise a claim that was never made.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the item claimed, which is then gone from the buffer;
+        /// <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited. Never <see cref="CircularBufferStatus.TooSmall"/>: a claim takes an item
+        /// of any size.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was claimed, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The item is read where it lies in the buffer's memory, with no copy. The arguments are checked first, then the
+        /// token, before anything waits, and empty items are skipped, as
+        /// <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/> does.</para>
+        /// <para>Finish every claim, with <see cref="CircularBufferReadClaim.Release"/> or
+        /// <see cref="CircularBufferReadClaim.Dispose"/>. Until then the node is the claim's: it cannot be written again, and
+        /// once the buffer comes round to it writers find no room. The item cannot be put back for another reader.</para>
+        /// <para>A claim keeps the buffer's memory mapped until it is released. <see cref="SharedBuffer.Close"/> on this instance
+        /// returns at once meanwhile, and the item's bytes stay readable. A claim that is never released keeps the memory mapped
+        /// for the life of the process.</para>
+        /// <para>A claim meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
+        /// does: a call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A read claim may then
+        /// hold a node that no writer has finished, and gives what the node holds. If two live claims are given the same node
+        /// this way, the first is no longer live: its <see cref="CircularBufferReadClaim.Release"/> does nothing, and this
+        /// instance's memory stays mapped until the process ends.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimForReading(out CircularBufferReadClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            throw new NotImplementedException();
+        }
+
+        #endregion
+#endif
     }
 }
