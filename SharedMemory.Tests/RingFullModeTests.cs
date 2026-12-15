@@ -350,14 +350,15 @@ namespace SharedMemoryTests
 
 #if !LIBRARY_NET35
         /// <summary>
-        /// DropOldest behind a read claim on the oldest item: the write waits its timeout and drops nothing, and once the
-        /// claim is released it writes without a drop.
+        /// DropOldest behind a read claim on the oldest item: a write waits its timeout and drops nothing, and one that is
+        /// waiting when the claim is released writes without a drop.
         /// </summary>
         [TestMethod]
         public void DropOldest_ReadClaimHeld_WaitsAndDropsNothing()
         {
             string name = Guid.NewGuid().ToString();
             using (var ring = new CircularBuffer(name, NodeCount, NodeSize, Mode(CircularBufferFullMode.DropOldest)))
+            using (var steps = new RingStepRecorder(name))
             {
                 Fill(ring);
                 CircularBufferReadClaim claim;
@@ -367,8 +368,15 @@ namespace SharedMemoryTests
                     var watch = Stopwatch.StartNew();
                     Assert.IsFalse(Write(ring, "TryWrite", 4, 200), "A write behind the claim");
                     Assert.IsTrue(watch.ElapsedMilliseconds >= TimedLower, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+
+                    steps.Clear();
+                    Task<bool> writer = Start(() => Write(ring, "TryWrite", 4, LongTimeout));
+                    Assert.IsTrue(SpinWait.SpinUntil(() => steps.Count(CircularBuffer.RingStep.Waiting) > 0, 20000), "The write did not wait");
+                    Assert.IsFalse(writer.IsCompleted, "The write should wait for the claim");
+                    watch.Restart();
                     claim.Release();
-                    Assert.IsTrue(Write(ring, "TryWrite", 4, 0), "A write once the claim is released");
+                    Assert.IsTrue(Finish(writer), "The write, once the claim is released");
+                    Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned " + watch.ElapsedMilliseconds + " ms after the release");
                     Assert.AreEqual(0L, ring.DroppedItemCount);
                 }
                 finally
@@ -821,6 +829,9 @@ namespace SharedMemoryTests
                             BitConverter.GetBytes(writer).CopyTo(item, 0);
                             for (int i = 0; i < perWriter; i++)
                             {
+                                // The second half is written against readers that have started
+                                if (i == perWriter / 2)
+                                    Assert.IsTrue(SpinWait.SpinUntil(() => tally.ItemsRead > 0, 60000), "The readers read nothing");
                                 BitConverter.GetBytes(i).CopyTo(item, 4);
                                 Assert.AreEqual(8, rings[writer].Write(item, timeout: 30000), "Writer " + writer + ", item " + i);
                             }

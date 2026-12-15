@@ -1160,14 +1160,17 @@ namespace SharedMemoryTests
 
             if (situation == "DamagedNodeHeader")
             {
-                using (var ring = new CircularBuffer(name, NodeCount, NodeSize))
+                // Each index that the reservation reads
+                foreach (string field in call == "write" ? new[] { "WriteStart", "ReadEnd" } : new[] { "ReadStart", "WriteEnd" })
                 {
-                    Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(Item(0), TimeSpan.Zero));
-                    string field = call == "write" ? "WriteStart" : "ReadStart";
-                    DamageHeader(name, field, NodeCount + 3);
-                    Exception thrown = ClaimThrows(ring, call, 4, TimeSpan.Zero, CancellationToken.None);
-                    AssertIs<InvalidOperationException>(thrown, "A batch on a damaged ring");
-                    StringAssert.Contains(thrown.Message, String.Format("its {0} is {1},", field, NodeCount + 3));
+                    using (var ring = new CircularBuffer(name + field, NodeCount, NodeSize))
+                    {
+                        Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(Item(0), TimeSpan.Zero));
+                        DamageHeader(name + field, field, NodeCount + 3);
+                        Exception thrown = ClaimThrows(ring, call, 4, TimeSpan.Zero, CancellationToken.None);
+                        AssertIs<InvalidOperationException>(thrown, "A batch on a ring with a damaged " + field);
+                        StringAssert.Contains(thrown.Message, String.Format("its {0} is {1},", field, NodeCount + 3));
+                    }
                 }
                 return;
             }
