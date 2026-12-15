@@ -44,5 +44,22 @@ namespace SharedMemoryTests
                 Assert.AreEqual(EditorBrowsableState.Never, browsable.State, member.Name);
             }
         }
+
+        /// <summary>
+        /// The protected members that take or return a node carry no mark of their own: a subclass is warned where it names
+        /// <c>Node</c>, and only there.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Item")]
+        [DataRow("GetNodeForWriting")]
+        [DataRow("PostNode")]
+        [DataRow("GetNodeForReading")]
+        [DataRow("ReturnNode")]
+        public void ProtectedNodeMember_IsNotObsolete(string name)
+        {
+            MemberInfo member = typeof(CircularBuffer).GetMember(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly).Single();
+            Assert.AreEqual(0, member.GetCustomAttributes(typeof(ObsoleteAttribute), false).Length, name + " is marked obsolete");
+            Assert.AreEqual(0, member.GetCustomAttributes(typeof(EditorBrowsableAttribute), false).Length, name + " is hidden from IntelliSense");
+        }
     }
 }
