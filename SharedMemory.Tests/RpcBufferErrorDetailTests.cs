@@ -478,6 +478,63 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void ErrorText_WithNoTextOrNoRoom_IsStillBuilt()
+        {
+            var type = typeof(NoTextException).FullName;
+            var outcomes = new List<string>();
+            foreach (var c in new[]
+            {
+                Tuple.Create("ToString returns null", (Exception)new NoTextException(), true, 100),
+                Tuple.Create("no room", (Exception)new InvalidOperationException("boom"), false, 0),
+                Tuple.Create("less than no room", (Exception)new InvalidOperationException("boom"), true, -1),
+            })
+            {
+                string text;
+                try
+                {
+                    text = "\"" + Encoding.UTF8.GetString(RpcBuffer.ErrorText(c.Item2, c.Item3, c.Item4)) + "\"";
+                }
+                catch (Exception ex)
+                {
+                    text = "threw " + ex.GetType().Name;
+                }
+                outcomes.Add($"{c.Item1}: {text}");
+            }
+
+            Assert.AreEqual(
+                $"ToString returns null: \"{type}\"; no room: \"\"; less than no room: \"\"",
+                string.Join("; ", outcomes));
+        }
+
+        [TestMethod]
+        public void ErrorDetail_Full_ExceptionWithNoText_StillAnswers()
+        {
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new NoTextException();
+            }), Detail(RpcErrorDetail.Full)));
+            var opener = Own(new RpcBuffer(name));
+
+            var watch = Stopwatch.StartNew();
+            var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+
+            Assert.AreEqual(
+                $"RemoteError, success False, data null, error \"{typeof(NoTextException).FullName}\"; before the timeout True",
+                $"{DescribeError(response)}; before the timeout {watch.ElapsedMilliseconds < 4000}");
+        }
+
+        /// <summary>
+        /// An exception whose ToString returns null.
+        /// </summary>
+        class NoTextException : Exception
+        {
+            public override string ToString()
+            {
+                return null;
+            }
+        }
+
+        [TestMethod]
         public void ErrorDetail_None_SendsTodaysError()
         {
             Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>

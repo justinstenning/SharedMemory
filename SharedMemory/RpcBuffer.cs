@@ -2086,9 +2086,16 @@ namespace SharedMemory
         }
 
         // An exception's text as UTF-8, with no byte-order mark: its type and message, or with full its ToString(). At most
-        // maxBytes long, so that it fits one packet, and cut at the end of a character
+        // maxBytes long, so that it fits one packet, and cut at the end of a character. It never throws: an error that could not
+        // build its text would not be sent, and the caller would wait out its timeout
         internal static byte[] ErrorText(Exception exception, bool full, int maxBytes)
         {
+            if (maxBytes <= 0)
+            {
+                // A packet with no room for a payload, as on rings whose nodes hold a header and nothing more
+                return new byte[0];
+            }
+
             string text;
             try
             {
@@ -2097,7 +2104,12 @@ namespace SharedMemory
             catch (Exception)
             {
                 // An exception whose own Message or ToString throws
-                text = exception.GetType().FullName;
+                text = null;
+            }
+            if (text == null)
+            {
+                // Or whose ToString returns null
+                text = exception.GetType().FullName ?? string.Empty;
             }
 
             // A character takes at least one byte, so no more than maxBytes characters can fit. This bounds the encoding of
