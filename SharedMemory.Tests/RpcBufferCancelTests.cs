@@ -529,17 +529,16 @@ namespace SharedMemoryTests
             {
                 var channel = name + "-" + waitsFor.Replace(' ', '-') + "-" + reply.Replace(' ', '-');
                 var token = CancellationToken.None;
-                int started = 0;
-                var owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, t) =>
+                var replying = Own(new ManualResetEventSlim());
+                var owner = Own(new ReplyProbe(channel, (id, payload, t) =>
                 {
                     token = t;
-                    Volatile.Write(ref started, 1);
                     if (reply != "response")
                     {
-                        throw new InvalidOperationException("boom");
+                        throw new ReplyProbe.Failure(replying);
                     }
                     return new byte[] { 1 };
-                }), Options(errorDetail: reply == "error with detail" ? RpcErrorDetail.Message : RpcErrorDetail.None)));
+                }, replying, Options(errorDetail: reply == "error with detail" ? RpcErrorDetail.Message : RpcErrorDetail.None)));
                 var toOwner = Own(new CircularBuffer(channel + "_Owner_SharedMemory_MMF"));
                 var fromOwner = Own(new CircularBuffer(channel + "_Opener_SharedMemory_MMF"));
 
@@ -552,8 +551,10 @@ namespace SharedMemoryTests
                     Thread.Sleep(100);
                 }
                 WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
-                var handled = WaitUntil(() => Volatile.Read(ref started) == 1 && owner.Statistics.RunningHandlers == 0, 5000);
-                Thread.Sleep(50);
+
+                // Past the check that a finished handler makes, so that only the send itself can hold the reply back
+                var sending = replying.Wait(5000);
+                Thread.Sleep(50); // for it to start its wait
 
                 WritePacket(toOwner, CancelPacket(6, 5));
                 var cancelled = WaitUntil(() => token.IsCancellationRequested, 5000);
@@ -568,16 +569,16 @@ namespace SharedMemoryTests
                 {
                     replies += packet.ResponseId == 5 ? 1 : 0;
                 }
-                outcomes.Add($"{waitsFor}, {reply}: handled {handled}, cancelled {cancelled}, replies {replies}, the post sent {post?.Result ?? true}");
+                outcomes.Add($"{waitsFor}, {reply}: sending {sending}, cancelled {cancelled}, replies {replies}, the post sent {post?.Result ?? true}");
             }
 
             Assert.AreEqual(
-                "room, response: handled True, cancelled True, replies 0, the post sent True\n" +
-                "room, error: handled True, cancelled True, replies 0, the post sent True\n" +
-                "room, error with detail: handled True, cancelled True, replies 0, the post sent True\n" +
-                "another send, response: handled True, cancelled True, replies 0, the post sent True\n" +
-                "another send, error: handled True, cancelled True, replies 0, the post sent True\n" +
-                "another send, error with detail: handled True, cancelled True, replies 0, the post sent True",
+                "room, response: sending True, cancelled True, replies 0, the post sent True\n" +
+                "room, error: sending True, cancelled True, replies 0, the post sent True\n" +
+                "room, error with detail: sending True, cancelled True, replies 0, the post sent True\n" +
+                "another send, response: sending True, cancelled True, replies 0, the post sent True\n" +
+                "another send, error: sending True, cancelled True, replies 0, the post sent True\n" +
+                "another send, error with detail: sending True, cancelled True, replies 0, the post sent True",
                 string.Join("\n", outcomes));
         }
 
@@ -935,6 +936,41 @@ namespace SharedMemoryTests
                     return new RpcBuffer(channel, (id, payload, token) => { body(id, payload, token); return new byte[] { 9 }; }, options);
                 default:
                     return new RpcBuffer(channel, async (id, payload, token) => { await Task.Yield(); body(id, payload, token); return new byte[] { 9 }; }, options);
+            }
+        }
+
+        /// <summary>
+        /// Sets an event once it has decided to send a reply: when its SendMessage is called, or, for an error with detail, which
+        /// does not pass through that, when the text of a <see cref="Failure"/> is read.
+        /// </summary>
+        class ReplyProbe : RpcBuffer
+        {
+            readonly ManualResetEventSlim replying;
+
+            public ReplyProbe(string name, Func<ulong, byte[], CancellationToken, byte[]> handler, ManualResetEventSlim replying, RpcBufferOptions options)
+                : base(name, handler, options)
+            {
+                this.replying = replying;
+            }
+
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
+            protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
+            {
+                replying.Set();
+                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
+            }
+#pragma warning restore CS0618, CS0672
+
+            public class Failure : Exception
+            {
+                readonly ManualResetEventSlim replying;
+
+                public Failure(ManualResetEventSlim replying)
+                {
+                    this.replying = replying;
+                }
+
+                public override string Message { get { replying.Set(); return "boom"; } }
             }
         }
 
