@@ -825,7 +825,7 @@ namespace SharedMemory
         private readonly int protocolLength;
         private readonly int bufferCapacity;
         private readonly int bufferNodeCount;
-        private readonly int msgBufferLength; // The amount of room left in the node after protocol header
+        private readonly int msgBufferLength; // The amount of room left in a node of the write buffer after protocol header
         private readonly bool sendMessageOverridden;
         private readonly RpcErrorDetail errorDetail; // what this end tells the other when its handler throws
         private readonly Action<RpcMessageInfo> messageSent; // the program's, called for each message sent; null if it gave none
@@ -1582,7 +1582,9 @@ namespace SharedMemory
                 throw;
             }
 
-            this.msgBufferLength = Convert.ToInt32(this.bufferCapacity) - protocolLength;
+            // From the ring this end writes: the two are alike in a channel that an RpcBuffer made, but need not be in one that
+            // something else did
+            this.msgBufferLength = WriteBuffer.NodeBufferSize - protocolLength;
 
 
             Task readTask = new Task(ReadThread, TaskCreationOptions.LongRunning);
