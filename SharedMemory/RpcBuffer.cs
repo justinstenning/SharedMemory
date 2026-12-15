@@ -703,6 +703,15 @@ namespace SharedMemory
         Func<ulong, byte[], byte[]> RemoteCallHandlerWithResult = null;
         Func<ulong, byte[], Task<byte[]>> AsyncRemoteCallHandlerWithResult = null;
 
+        // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, and whether the one task
+        // that runs them is under way. Both are null and unused with concurrent dispatch. The queue is its own lock: the read
+        // thread adds to it, the pump takes from it, and Dispose empties it
+        readonly Queue<RpcRequest> handlerQueue;
+        readonly Func<Task> pumpHandlers;
+        bool handlerPumpRunning;
+        internal int queuedRequests; // the queue's length, for a reader that does not take the lock
+        internal int runningHandlers; // handlers that have started and not yet returned, with either dispatch
+
         /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
@@ -809,8 +818,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
+        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
+        /// circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -819,6 +829,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -840,8 +851,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
+        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
+        /// circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -850,6 +862,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -871,8 +884,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
+        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
+        /// circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -881,6 +895,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -902,8 +917,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
+        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
+        /// circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -912,6 +928,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -932,8 +949,9 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// and on Linux and macOS the folder of the channel's files, which both ends must give. Read once, and checked before anything is
-        /// made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
+        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
+        /// circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -942,6 +960,7 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -952,7 +971,7 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, RpcBufferOptions options) :
-            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options))
         {
         }
 
@@ -983,6 +1002,17 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The third: <see cref="RpcBufferOptions.Dispatch"/>, read once, a value that <see cref="RpcDispatch"/> defines.
+        /// </summary>
+        static RpcDispatch DispatchOf(RpcBufferOptions options)
+        {
+            RpcDispatch dispatch = options.Dispatch;
+            if (dispatch != RpcDispatch.Concurrent && dispatch != RpcDispatch.Ordered)
+                throw new ArgumentOutOfRangeException(nameof(options), dispatch, "Dispatch is not a value of RpcDispatch");
+            return dispatch;
+        }
+
+        /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
@@ -1001,15 +1031,16 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent)
         {
         }
 
         /// <summary>
         /// The constructor that today's and the constructors with options share. <paramref name="unixFolder"/> is the folder that
-        /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's.
+        /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's. <paramref name="dispatch"/>
+        /// is <see cref="RpcBufferOptions.Dispatch"/>, or <see cref="RpcDispatch.Concurrent"/> for today's.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1033,6 +1064,12 @@ namespace SharedMemory
             NamedMapping.CheckFolder(name, unixFolder);
 
             Statistics = new RpcStatistics();
+
+            if (dispatch == RpcDispatch.Ordered)
+            {
+                handlerQueue = new Queue<RpcRequest>();
+                pumpHandlers = PumpHandlers;
+            }
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
             // thread pool hop as well
@@ -1751,6 +1788,12 @@ namespace SharedMemory
         // reading a packet makes no closure for it
         void StartHandling(RpcRequest request)
         {
+            if (handlerQueue != null)
+            {
+                EnqueueHandling(request);
+                return;
+            }
+
             Task.Run(async () =>
             {
                 try
@@ -1768,6 +1811,64 @@ namespace SharedMemory
                     }
                 }
             });
+        }
+
+        // Ordered dispatch: adds a complete request to the queue, and starts the pump if it is not running. The read thread
+        // calls it and never waits here: the pump holds the lock only to take a request
+        void EnqueueHandling(RpcRequest request)
+        {
+            bool start;
+            lock (handlerQueue)
+            {
+                if (Disposed)
+                {
+                    return;
+                }
+                handlerQueue.Enqueue(request);
+                Volatile.Write(ref queuedRequests, handlerQueue.Count);
+                start = !handlerPumpRunning;
+                handlerPumpRunning = true;
+            }
+
+            if (start)
+            {
+                Task.Run(pumpHandlers);
+            }
+        }
+
+        // Ordered dispatch: runs the queued requests one at a time on the thread pool, each handler and its reply before the
+        // next, until the queue is empty. Whatever one request does, a handler that throws or a reply that cannot be sent, ends
+        // that request only
+        async Task PumpHandlers()
+        {
+            while (true)
+            {
+                RpcRequest request;
+                lock (handlerQueue)
+                {
+                    if (Disposed)
+                    {
+                        handlerQueue.Clear();
+                    }
+                    if (handlerQueue.Count == 0)
+                    {
+                        Volatile.Write(ref queuedRequests, 0);
+                        handlerPumpRunning = false;
+                        return;
+                    }
+                    request = handlerQueue.Dequeue();
+                    Volatile.Write(ref queuedRequests, handlerQueue.Count);
+                }
+
+                try
+                {
+                    await ProcessCallHandler(request).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Its reply could not be sent, as when this instance is disposed or the channel is closed
+                }
+            }
         }
 
         // Answers a message this version does not understand: an error flagged NotUnderstood, with no payload. It goes from the
@@ -1812,29 +1913,41 @@ namespace SharedMemory
         {
             try
             {
+                byte[] result = null;
+                var handled = true;
+                Interlocked.Increment(ref runningHandlers);
+                try
+                {
+                    if (RemoteCallHandler != null)
+                    {
+                        RemoteCallHandler(request.MsgId, request.Data);
+                    }
+                    else if (AsyncRemoteCallHandler != null)
+                    {
+                        await AsyncRemoteCallHandler(request.MsgId, request.Data).ConfigureAwait(false);
+                    }
+                    else if (RemoteCallHandlerWithResult != null)
+                    {
+                        result = RemoteCallHandlerWithResult(request.MsgId, request.Data);
+                    }
+                    else if (AsyncRemoteCallHandlerWithResult != null)
+                    {
+                        result = await AsyncRemoteCallHandlerWithResult(request.MsgId, request.Data)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // An instance with no handler answers nothing
+                        handled = false;
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref runningHandlers);
+                }
 
-                if (RemoteCallHandler != null)
+                if (handled)
                 {
-                    RemoteCallHandler(request.MsgId, request.Data);
-                    await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), null, request.MsgId, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else if (AsyncRemoteCallHandler != null)
-                {
-                    await AsyncRemoteCallHandler(request.MsgId, request.Data).ConfigureAwait(false);
-                    await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), null, request.MsgId, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else if (RemoteCallHandlerWithResult != null)
-                {
-                    var result = RemoteCallHandlerWithResult(request.MsgId, request.Data);
-                    await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), result, request.MsgId, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else if (AsyncRemoteCallHandlerWithResult != null)
-                {
-                    var result = await AsyncRemoteCallHandlerWithResult(request.MsgId, request.Data)
-                        .ConfigureAwait(false);
                     await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), result, request.MsgId, cancellationToken: cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -1885,7 +1998,8 @@ namespace SharedMemory
         /// Closes the channel. Requests still waiting for a response complete at once, with <see cref="RpcResponse.Success"/> false.
         /// Waits up to about 1 s in all for the thread that reads the buffer to stop and for a send under way to end, then closes the
         /// buffers; past that, they close in the background once they are free (see <see cref="DisposeFinished"/>). It does not wait
-        /// for request handlers still running, so their replies may not be sent.
+        /// for request handlers still running, so their replies may not be sent. Requests still waiting for their handler under
+        /// <see cref="RpcDispatch.Ordered"/> are dropped.
         /// </summary>
         public void Dispose()
         {
@@ -1908,6 +2022,16 @@ namespace SharedMemory
                 // Another call is disposing: wait for it, as for this one
                 SpinWait.SpinUntil(() => DisposeFinished, disposeWaitMs);
                 return;
+            }
+
+            // Requests still waiting for their handler do not get it
+            if (handlerQueue != null)
+            {
+                lock (handlerQueue)
+                {
+                    handlerQueue.Clear();
+                    Volatile.Write(ref queuedRequests, 0);
+                }
             }
 
             // Requests still waiting for a response get none now

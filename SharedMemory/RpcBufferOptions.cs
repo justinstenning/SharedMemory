@@ -29,8 +29,25 @@ using System;
 namespace SharedMemory
 {
     /// <summary>
+    /// How an <see cref="RpcBuffer"/> runs its handler for the requests it receives.
+    /// </summary>
+    public enum RpcDispatch
+    {
+        /// <summary>
+        /// Each request's handler starts on the thread pool as soon as the request has arrived, so handlers can run at the same
+        /// time and in any order. What every RpcBuffer did before SharedMemory 2.5.0.
+        /// </summary>
+        Concurrent = 0,
+        /// <summary>
+        /// One handler at a time, in the order the requests arrived. The next handler starts once the one before it has finished
+        /// and its reply has been written.
+        /// </summary>
+        Ordered = 1,
+    }
+
+    /// <summary>
     /// Options for an <see cref="RpcBuffer"/> channel, passed to its constructors that take options: the sizes of the channel's two
-    /// circular buffers, and on Linux and macOS the folder of its files.
+    /// circular buffers, on Linux and macOS the folder of its files, and how this end runs its handler.
     /// </summary>
     /// <remarks>
     /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything, but for
@@ -38,7 +55,8 @@ namespace SharedMemory
     /// constructors. The defaults give what the constructors without options do.</para>
     /// <para>Only the channel's owner, the first instance on it, uses <see cref="BufferCapacity"/> and <see cref="BufferNodeCount"/>:
     /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>: on Linux and macOS they meet only when both
-    /// give the same folder, or both give none.</para>
+    /// give the same folder, or both give none. <see cref="Dispatch"/> applies to the end that sets it, owner or opener, and
+    /// the two ends need not agree.</para>
     /// </remarks>
     public class RpcBufferOptions
     {
@@ -74,5 +92,22 @@ namespace SharedMemory
         /// <para>Windows checks the value and otherwise ignores it.</para>
         /// </remarks>
         public string UnixDirectory { get; set; }
+
+        /// <summary>
+        /// How this end runs its handler for the requests it receives. The default, <see cref="RpcDispatch.Concurrent"/>, starts
+        /// each on the thread pool as it arrives. <see cref="RpcDispatch.Ordered"/> runs one at a time, in the order they arrived.
+        /// </summary>
+        /// <remarks>
+        /// <para>With <see cref="RpcDispatch.Ordered"/>, the next handler starts once the one before it has returned, or the task
+        /// of an asynchronous handler has completed, and its reply has been written or could not be. Requests that arrive
+        /// meanwhile wait in a queue with no limit, and <see cref="RpcBuffer.Dispose()"/> drops the ones still waiting. This
+        /// end's own calls are answered while a handler runs.</para>
+        /// <para>A handler must not wait on a call whose answer needs this end's handler again: when it calls the other end,
+        /// and that end's handler calls back, the call back waits behind the handler that is waiting for it, until one of the
+        /// two calls times out. Use <see cref="RpcDispatch.Concurrent"/> for handlers that call each other.</para>
+        /// <para>A value that <see cref="RpcDispatch"/> does not define makes the constructor throw
+        /// <see cref="ArgumentOutOfRangeException"/>.</para>
+        /// </remarks>
+        public RpcDispatch Dispatch { get; set; } = RpcDispatch.Concurrent;
     }
 }
