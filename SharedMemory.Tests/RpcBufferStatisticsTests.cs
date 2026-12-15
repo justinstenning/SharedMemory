@@ -289,20 +289,6 @@ namespace SharedMemoryTests
             owned.Add(item);
             return item;
         }
-
-        static bool WaitUntil(Func<bool> condition, int timeoutMs)
-        {
-            var watch = Stopwatch.StartNew();
-            while (!condition())
-            {
-                if (watch.ElapsedMilliseconds > timeoutMs)
-                {
-                    return false;
-                }
-                Thread.Sleep(10);
-            }
-            return true;
-        }
     }
 }
 #endif

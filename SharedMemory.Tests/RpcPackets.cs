@@ -1,5 +1,7 @@
 #if HAS_RPC_BUFFER
 using System;
+using System.Diagnostics;
+using System.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SharedMemory;
 
@@ -125,6 +127,52 @@ namespace SharedMemoryTests
             header.PacketLength = BitConverter.ToInt32(bytes, 28);
             header.Packet = header.PayloadOffset / PacketPayload + 1;
             header.TotalPackets = header.PayloadSize == 0 ? 1 : (header.PayloadSize + PacketPayload - 1) / PacketPayload;
+            return true;
+        }
+
+        /// <summary>
+        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
+        /// </summary>
+        public static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
+        {
+            var node = new byte[Capacity];
+            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
+            {
+                return new byte[0];
+            }
+            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
+            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
+            return packet;
+        }
+
+        /// <summary>
+        /// Fills a ring, so that its writer finds no room, and returns how many nodes that took.
+        /// </summary>
+        public static int Fill(CircularBuffer ring)
+        {
+            var junk = new byte[Capacity];
+            int count = 0;
+            while (ring.Write(junk, 0, 0) > 0)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Looks at the condition every 10 ms until it holds or the time is up, and returns whether it held.
+        /// </summary>
+        public static bool WaitUntil(Func<bool> condition, int timeoutMs)
+        {
+            var watch = Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (watch.ElapsedMilliseconds > timeoutMs)
+                {
+                    return false;
+                }
+                Thread.Sleep(10);
+            }
             return true;
         }
     }

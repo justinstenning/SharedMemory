@@ -623,21 +623,6 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
-        /// </summary>
-        static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
-        {
-            var node = new byte[Capacity];
-            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
-            {
-                return new byte[0];
-            }
-            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
-            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
-            return packet;
-        }
-
-        /// <summary>
         /// A packet's bytes in hex, with the eight bytes of its own id shown as &lt;MsgId&gt;.
         /// </summary>
         static string Hex(byte[] packet)
@@ -649,17 +634,6 @@ namespace SharedMemoryTests
                 parts.Insert(8, "<MsgId>");
             }
             return string.Join(" ", parts);
-        }
-
-        /// <summary>
-        /// Fills a ring, so that its writer finds no room.
-        /// </summary>
-        static void Fill(CircularBuffer ring)
-        {
-            var junk = new byte[Capacity];
-            while (ring.Write(junk, 0, 0) > 0)
-            {
-            }
         }
 
         static byte[] Pattern(int length, int seed)
@@ -677,20 +651,6 @@ namespace SharedMemoryTests
         {
             owned.Add(item);
             return item;
-        }
-
-        static bool WaitUntil(Func<bool> condition, int timeoutMs)
-        {
-            var watch = Stopwatch.StartNew();
-            while (!condition())
-            {
-                if (watch.ElapsedMilliseconds > timeoutMs)
-                {
-                    return false;
-                }
-                Thread.Sleep(10);
-            }
-            return true;
         }
 
         /// <summary>

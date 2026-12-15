@@ -24,6 +24,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -188,21 +189,16 @@ namespace SharedMemoryTests
             var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
             Func<int> startedCount = () => { lock (started) { return started.Count; } };
 
-            // The stand-in sends twelve requests and reads no reply, so the replies fill the owner's write ring. The handler whose
-            // reply found no room has started; the one after it has not
+            // The stand-in sends twelve requests and reads no reply, so three replies fill the owner's write ring of four nodes.
+            // The fourth handler, whose reply found no room, has started; the fifth has not
             for (ulong id = 1; id <= count; id++)
             {
                 WritePacket(toOwner, Packet(MessageType.RpcRequest, id, 0, new byte[] { 1 }, 1, 1));
             }
             WaitUntil(() => owner.Statistics.RequestsReceived >= count, 5000);
-            int stalled = 0;
-            WaitUntil(() =>
-            {
-                int before = startedCount();
-                Thread.Sleep(100);
-                stalled = startedCount();
-                return stalled == before && stalled > 0;
-            }, 5000);
+            WaitUntil(() => startedCount() >= 4, 5000);
+            Thread.Sleep(100); // for a handler that should not start
+            int stalled = startedCount();
             int queued = Volatile.Read(ref owner.queuedRequests);
 
             // Reading one reply makes room for the one that waited, and one more handler starts
@@ -221,9 +217,9 @@ namespace SharedMemoryTests
 
             var inOrder = Enumerable.Range(1, count).Select(i => (ulong)i).ToList();
             Assert.AreEqual(
-                $"stalled before the last True, with {count - stalled} still queued; read a reply True, then one more handler started True and no other True; " +
+                "stalled after 4, with 8 still queued; read a reply True, then one more handler started True and no other True; " +
                 "handled in order True, replies in order True",
-                $"stalled before the last {stalled < count}, with {queued} still queued; read a reply {read}, then one more handler started {oneMore} and no other {afterOneRead == stalled + 1}; " +
+                $"stalled after {stalled}, with {queued} still queued; read a reply {read}, then one more handler started {oneMore} and no other {afterOneRead == stalled + 1}; " +
                 $"handled in order {started.SequenceEqual(inOrder)}, replies in order {replies.SequenceEqual(inOrder)}",
                 $"stalled at {stalled}, after one read {afterOneRead}, replies {string.Join(",", replies)}");
         }
@@ -344,7 +340,7 @@ namespace SharedMemoryTests
                 if (responseMsgId == 1)
                 {
                     Interlocked.Increment(ref thrown);
-                    throw new InvalidOperationException("no reply to request 1");
+                    throw new IOException("no reply to request 1");
                 }
                 return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
             }
@@ -502,20 +498,6 @@ namespace SharedMemoryTests
         {
             owned.Add(item);
             return item;
-        }
-
-        static bool WaitUntil(Func<bool> condition, int timeoutMs)
-        {
-            var watch = Stopwatch.StartNew();
-            while (!condition())
-            {
-                if (watch.ElapsedMilliseconds > timeoutMs)
-                {
-                    return false;
-                }
-                Thread.Sleep(10);
-            }
-            return true;
         }
     }
 }

@@ -417,50 +417,10 @@ namespace SharedMemoryTests
             return $"{type}, answers {answers}, {(payload == null || payload.Length == 0 ? "no payload" : BitConverter.ToString(payload))}, post {post}";
         }
 
-        /// <summary>
-        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
-        /// </summary>
-        static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
-        {
-            var node = new byte[Capacity];
-            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
-            {
-                return new byte[0];
-            }
-            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
-            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
-            return packet;
-        }
-
-        /// <summary>
-        /// Fills a ring, so that its writer finds no room.
-        /// </summary>
-        static void Fill(CircularBuffer ring)
-        {
-            var junk = new byte[Capacity];
-            while (ring.Write(junk, 0, 0) > 0)
-            {
-            }
-        }
-
         T Own<T>(T item) where T : IDisposable
         {
             owned.Add(item);
             return item;
-        }
-
-        static bool WaitUntil(Func<bool> condition, int timeoutMs)
-        {
-            var watch = Stopwatch.StartNew();
-            while (!condition())
-            {
-                if (watch.ElapsedMilliseconds > timeoutMs)
-                {
-                    return false;
-                }
-                Thread.Sleep(10);
-            }
-            return true;
         }
     }
 }

@@ -337,7 +337,112 @@ namespace SharedMemoryTests
 
             // The owner notes each reply just after it is written
             WaitUntil(() => { lock (owner.Replies) { return owner.Replies.Count >= 2; } }, 5000);
-            Assert.AreEqual("RpcResponse: Ok, success True, data null; ErrorInRpc: Ok, success True, data null", string.Join("; ", owner.Replies));
+            // That can be after the next request has come, so in either order
+            Assert.AreEqual("ErrorInRpc: Ok, success True, data null; RpcResponse: Ok, success True, data null",
+                string.Join("; ", owner.Replies.OrderBy(reply => reply, StringComparer.Ordinal)));
+        }
+
+        [TestMethod]
+        public void Status_SendMessageOfAReplyThatIsNotSent_SaysWhy()
+        {
+            // What a subclass's SendMessage gets back for a response and for an error that wait for room which does not come in
+            // about 1 s, or until the instance is disposed, or until the channel's owner closes it
+            var outcomes = new List<string>();
+            foreach (var ends in new[] { "no room", "disposed", "channel closed" })
+            foreach (var payload in new byte[] { 1, 0xEE })
+            {
+                var channel = name + "-" + ends.Replace(' ', '-') + "-" + payload;
+                using (RpcBufferLifetimeTests.HoldOwnerRole(channel + "SharedMemory_OwnerMutex"))
+                using (var toOpener = new CircularBuffer(channel + "_Opener_SharedMemory_MMF", 10, Capacity))
+                using (var fromOpener = new CircularBuffer(channel + "_Owner_SharedMemory_MMF", 10, Capacity))
+                using (var opener = new ReplyStatusProbe(channel, (msgId, data) =>
+                {
+                    if (data[0] == 0xEE)
+                    {
+                        throw new InvalidOperationException("boom");
+                    }
+                    return new byte[] { 1 };
+                }, Capacity))
+                {
+                    Fill(fromOpener);
+                    WritePacket(toOpener, Packet(MessageType.RpcRequest, 5, 0, new[] { payload }, 1, 1));
+                    var replying = WaitUntil(() => opener.Replying == 1, 5000);
+                    if (ends != "no room")
+                    {
+                        Thread.Sleep(100); // for it to start its wait
+                        if (ends == "disposed")
+                        {
+                            opener.Dispose();
+                        }
+                        else
+                        {
+                            fromOpener.Dispose();
+                            toOpener.Dispose();
+                        }
+                    }
+                    WaitUntil(() => { lock (opener.Replies) { return opener.Replies.Count >= 1; } }, 5000);
+                    lock (opener.Replies)
+                    {
+                        outcomes.Add($"{ends}: replying {replying}, {string.Join("; ", opener.Replies)}");
+                    }
+                }
+            }
+
+            Assert.AreEqual(
+                "no room: replying True, RpcResponse: TimedOut, success False, data null\n" +
+                "no room: replying True, ErrorInRpc: TimedOut, success False, data null\n" +
+                "disposed: replying True, RpcResponse: Closed, success False, data null\n" +
+                "disposed: replying True, ErrorInRpc: Closed, success False, data null\n" +
+                "channel closed: replying True, RpcResponse: Closed, success False, data null\n" +
+                "channel closed: replying True, ErrorInRpc: Closed, success False, data null",
+                string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
+        public void Status_OwnerClosesTheChannelWhileACallWaits_IsTimedOut()
+        {
+            using (var release = new ManualResetEventSlim())
+            {
+                var owner = Own(new RpcBuffer(name, (msgId, payload) => { release.Wait(20000); }, bufferCapacity: Capacity));
+                var opener = Own(new RpcBuffer(name));
+
+                try
+                {
+                    // Nothing completes the call when the channel closes: it waits out its timeout
+                    var pending = opener.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 2000);
+                    var handling = WaitUntil(() => owner.Statistics.RunningHandlers == 1, 1500);
+                    owner.Dispose();
+                    var waits = !pending.Wait(100);
+
+                    Assert.AreEqual(
+                        "handling True, still waiting after the close True, then TimedOut, success False, data null; timeouts 1",
+                        $"handling {handling}, still waiting after the close {waits}, then {Describe(pending.Result)}; timeouts {opener.Statistics.Timeouts}");
+                }
+                finally
+                {
+                    release.Set();
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Status_OfResponseReady_IsFailed_WhateverEndedTheCall()
+        {
+            // The request's own task, which a subclass can see, completes with one shared response
+            var owner = Own(new RequestProbe(name, Capacity));
+
+            using (var cancel = new CancellationTokenSource(100))
+            {
+                var timedOut = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 50);
+                var notAwaited = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 0);
+                var cancelled = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 10000, cancellationToken: cancel.Token);
+                var ready = owner.Ready.Select(task => task.Wait(1000) ? task.Result : null).ToList();
+
+                Assert.AreEqual(
+                    "the calls: TimedOut, NotAwaited, Cancelled; the tasks: Failed, success False, data null, one response True",
+                    $"the calls: {timedOut.Status}, {notAwaited.Status}, {cancelled.Status}; " +
+                    $"the tasks: {Describe(ready[0])}, one response {ready.Count == 3 && ready.All(response => ReferenceEquals(response, ready[0]))}");
+            }
         }
 
         static RpcBufferOptions Detail(RpcErrorDetail detail)
@@ -380,19 +485,23 @@ namespace SharedMemoryTests
         [TestMethod]
         public void ErrorDetail_Full_ArrivesAsToString()
         {
+            // An exception with an inner one, on a channel whose packets hold all its text
+            Exception thrown = null;
             Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
             {
-                throw new InvalidOperationException("boom");
-            }), Detail(RpcErrorDetail.Full)));
+                thrown = new InvalidOperationException("boom", new FormatException("the cause"));
+                throw thrown;
+            }), new RpcBufferOptions { BufferCapacity = 16384, ErrorDetail = RpcErrorDetail.Full }));
             var opener = Own(new RpcBuffer(name));
 
             var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
 
             var text = response.ErrorMessage ?? "";
             Assert.AreEqual(
-                "RemoteError, success False, data null; starts with the type and message True, has a stack trace True",
-                $"{Describe(response)}; starts with the type and message {text.StartsWith(Boom, StringComparison.Ordinal)}, has a stack trace {text.Contains("   at ")}",
+                "RemoteError, success False, data null; has the inner exception True, has a stack trace True",
+                $"{Describe(response)}; has the inner exception {text.Contains("System.FormatException: the cause")}, has a stack trace {text.Contains("   at ")}",
                 text);
+            Assert.AreEqual(thrown.ToString(), text);
         }
 
         [TestMethod]
@@ -585,7 +694,8 @@ namespace SharedMemoryTests
 
             // Errors flagged as carrying their text: one whose bytes are not UTF-8, one with no payload, one in three packets,
             // and one that also has the not-understood flag
-            var three = Encoding.UTF8.GetBytes(new string('x', 2 * PacketPayload + 1));
+            var threeText = new string('x', PacketPayload - 1) + "\u00E9" + new string('y', PacketPayload); // one character across two packets
+            var three = Encoding.UTF8.GetBytes(threeText);
             var cases = new[]
             {
                 Tuple.Create("not UTF-8", new byte[] { (byte)'a', 0xFF, (byte)'b' }, (ushort)2),
@@ -605,14 +715,14 @@ namespace SharedMemoryTests
                     WritePacket(toOwner, WithFlags(Packet(MessageType.ErrorInRpc, 72, request.MsgId, c.Item2, packet, packets), c.Item3));
                 }
                 var response = pending.Result;
-                var text = response.ErrorMessage == null ? "null" : response.ErrorMessage.Length > 20 ? response.ErrorMessage.Length + " characters" : "\"" + response.ErrorMessage + "\"";
+                var text = response.ErrorMessage == null ? "null" : response.ErrorMessage == threeText ? "the three packets' text" : "\"" + response.ErrorMessage + "\"";
                 outcomes.Add($"{c.Item1}: {Describe(response)}, error {text}");
             }
 
             Assert.AreEqual(
                 "not UTF-8: RemoteError, success False, data null, error \"a�b\"\n" +
                 "empty: RemoteError, success False, data null, error \"\"\n" +
-                $"three packets: RemoteError, success False, data null, error {three.Length} characters\n" +
+                $"three packets: RemoteError, success False, data null, error the three packets' text\n" +
                 "with not-understood: NotUnderstood, success False, data null, error \"why\"",
                 string.Join("\n", outcomes));
         }
@@ -691,21 +801,6 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
-        /// </summary>
-        static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
-        {
-            var node = new byte[Capacity];
-            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
-            {
-                return new byte[0];
-            }
-            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
-            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
-            return packet;
-        }
-
-        /// <summary>
         /// A packet's bytes in hex, with the eight bytes of its own id, which differ from run to run, shown as &lt;MsgId&gt;.
         /// </summary>
         static string Hex(byte[] packet)
@@ -733,35 +828,10 @@ namespace SharedMemoryTests
             return $"{response.Status}, success {response.Success}, data {(response.Data == null ? "null" : BitConverter.ToString(response.Data))}";
         }
 
-        /// <summary>
-        /// Fills a ring, so that its writer finds no room.
-        /// </summary>
-        static void Fill(CircularBuffer ring)
-        {
-            var junk = new byte[Capacity];
-            while (ring.Write(junk, 0, 0) > 0)
-            {
-            }
-        }
-
         T Own<T>(T item) where T : IDisposable
         {
             owned.Add(item);
             return item;
-        }
-
-        static bool WaitUntil(Func<bool> condition, int timeoutMs)
-        {
-            var watch = Stopwatch.StartNew();
-            while (!condition())
-            {
-                if (watch.ElapsedMilliseconds > timeoutMs)
-                {
-                    return false;
-                }
-                Thread.Sleep(10);
-            }
-            return true;
         }
 
         /// <summary>
@@ -802,9 +872,17 @@ namespace SharedMemoryTests
 
             public List<string> Replies { get; } = new List<string>();
 
+            int replying;
+
+            public int Replying { get { return Volatile.Read(ref replying); } }
+
 #pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
+                if (msgType != MessageType.RpcRequest)
+                {
+                    Interlocked.Increment(ref replying);
+                }
                 var sent = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
                 if (msgType != MessageType.RpcRequest)
                 {
@@ -814,6 +892,27 @@ namespace SharedMemoryTests
                     }
                 }
                 return sent;
+            }
+#pragma warning restore CS0618, CS0672
+        }
+
+        /// <summary>
+        /// Overrides SendMessage, and keeps the task of each request it sends.
+        /// </summary>
+        class RequestProbe : RpcBuffer
+        {
+            public RequestProbe(string name, int bufferCapacity)
+                : base(name, bufferCapacity: bufferCapacity)
+            {
+            }
+
+            public List<Task<RpcResponse>> Ready { get; } = new List<Task<RpcResponse>>();
+
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
+            protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
+            {
+                Ready.Add(request.ResponseReady.Task);
+                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
             }
 #pragma warning restore CS0618, CS0672
         }
