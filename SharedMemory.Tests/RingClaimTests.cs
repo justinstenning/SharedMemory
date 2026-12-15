@@ -614,6 +614,45 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
+        /// A write claim given up after its instance is closed, behind an item another instance has committed since: the closed
+        /// instance's memory is unmapped, and the later item is the next one read.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Abort")]
+        [DataRow("Dispose")]
+        public void WriteClaim_GivenUpAfterClose_UnmapsAndLeavesTheLaterItem(string how)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new CircularBuffer(name, NodeCount, NodeSize))
+            using (var opener = new CircularBuffer(name))
+            {
+                CircularBufferWriteClaim claim = ClaimForWriting(opener);
+                try
+                {
+                    byte[] later = Pattern(6, 50);
+                    CommitItem(owner, later);
+                    AssertNothingToRead(owner);
+
+                    LeakTests.Mapping mapping = LeakTests.Mapping.Of(opener);
+                    opener.Close();
+                    Assert.IsTrue(mapping.IsMapped, "The memory should stay mapped while the claim is live");
+                    if (how == "Abort")
+                        claim.Abort();
+                    else
+                        claim.Dispose();
+                    Assert.IsFalse(mapping.IsMapped, "The memory should be unmapped once the claim is given up");
+
+                    CollectionAssert.AreEqual(later, ReadItem(owner), "The item committed behind the claim");
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+                AssertEveryNodeIsFree(owner);
+            }
+        }
+
+        /// <summary>
         /// A read claim held while its instance is closed: the item's bytes stay readable until Release, which returns the node
         /// and lets the closed instance's memory go.
         /// </summary>
@@ -656,7 +695,7 @@ namespace SharedMemoryTests
         /// <summary>
         /// A claim held while its instance is closed and opened again: Open is refused while the claim is live, as it is while
         /// a write's callback runs, and after the claim is finished and the instance is open again, a copy of the claim
-        /// commits nothing.
+        /// commits nothing, though a new claim holds the same node.
         /// </summary>
         [TestMethod]
         public void Claim_HeldAcrossCloseAndReopen_OpenIsRefusedUntilTheClaimIsFinished()
@@ -687,8 +726,20 @@ namespace SharedMemoryTests
                     Assert.IsTrue(owner.Reopen(), "Open once the claim is finished");
                     opener = new CircularBuffer(name);
 
-                    AssertCommitThrows<InvalidOperationException>(copy, 1, "A copy of the claim, after the instance was opened again");
-                    copy.Abort();
+                    // The new ring's first node, as the first claim's was
+                    CircularBufferWriteClaim next = ClaimForWriting(owner);
+                    try
+                    {
+                        Marshal.WriteByte(next.Pointer, 99);
+                        AssertCommitThrows<InvalidOperationException>(copy, 1, "A copy of the claim, after the instance was opened again");
+                        copy.Abort();
+                        next.Commit(1);
+                    }
+                    finally
+                    {
+                        next.Dispose();
+                    }
+                    CollectionAssert.AreEqual(new byte[] { 99 }, ReadItem(opener), "The new claim's item");
                     AssertNothingToRead(opener);
                     AssertEveryNodeIsFree(owner);
                 }
@@ -1039,6 +1090,13 @@ namespace SharedMemoryTests
                         Assert.AreEqual(CircularBufferStatus.Closed, status);
                         Assert.AreEqual(0, size, "The claim should be one that was never made");
                         Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
+
+                        // With an item to read, or a node to write, the call takes it as before the owner shut down
+                        if (call == "read")
+                            Assert.AreEqual(CircularBufferStatus.Ok, opener.TryWrite(new byte[] { 42 }, TimeSpan.Zero));
+                        else
+                            ReadItem(opener);
+                        Assert.AreEqual(CircularBufferStatus.Ok, Claim(opener, call, TimeSpan.Zero));
                     }
                     break;
 
