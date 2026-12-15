@@ -821,6 +821,18 @@ namespace SharedMemory
         Func<ulong, byte[], byte[]> RemoteCallHandlerWithResult = null;
         Func<ulong, byte[], Task<byte[]>> AsyncRemoteCallHandlerWithResult = null;
 
+        // The same four, of handlers that take a cancellation token
+        Action<ulong, byte[], CancellationToken> cancellableHandler = null;
+        Func<ulong, byte[], CancellationToken, Task> asyncCancellableHandler = null;
+        Func<ulong, byte[], CancellationToken, byte[]> cancellableHandlerWithResult = null;
+        Func<ulong, byte[], CancellationToken, Task<byte[]>> asyncCancellableHandlerWithResult = null;
+
+        // The token source of each request that is being handled or is queued for its handler, by the request's id. Null unless
+        // the handler takes a token, so that other handlers cost no source. A source is not disposed: a handler may keep its
+        // token, and one that has no timer holds nothing that needs it
+        readonly ConcurrentDictionary<ulong, CancellationTokenSource> handlerCancellations;
+        internal int? CancellableHandlers { get { return handlerCancellations?.Count; } } // for the tests
+
         // Ordered dispatch: the complete requests waiting for their handler, in the order they arrived, the method that runs
         // them, and whether it is under way. The queue and the method are null with concurrent dispatch. The queue is its own
         // lock: the read thread adds to it, the pump takes from it, and Dispose empties it
@@ -1067,6 +1079,150 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>, whose handler takes a cancellation token
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
+        /// finishes.</para>
+        /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</para></remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Action<ulong, byte[], CancellationToken> remoteCallHandler, RpcBufferOptions options) :
+            this(name, options, handlerTakesToken: true)
+        {
+            cancellableHandler = remoteCallHandler;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>, whose handler takes a cancellation token
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
+        /// finishes.</para>
+        /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</para></remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], CancellationToken, Task> asyncRemoteCallHandler, RpcBufferOptions options) :
+            this(name, options, handlerTakesToken: true)
+        {
+            asyncCancellableHandler = asyncRemoteCallHandler;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>, whose handler takes a cancellation token
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
+        /// finishes.</para>
+        /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</para></remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], CancellationToken, byte[]> remoteCallHandlerWithResult, RpcBufferOptions options) :
+            this(name, options, handlerTakesToken: true)
+        {
+            cancellableHandlerWithResult = remoteCallHandlerWithResult;
+        }
+
+        /// <summary>
+        /// Construct a new RpcBuffer with the settings in <paramref name="options"/>, whose handler takes a cancellation token
+        /// </summary>
+        /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
+        /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
+        /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
+        /// <remarks><para>The handler's token is cancelled when this instance is disposed, on a thread-pool thread, and not when the handler
+        /// finishes.</para>
+        /// <para>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
+        /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
+        /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
+        /// or without them.</para></remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
+        /// with <c>/</c>, or holds a NUL character.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
+        /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
+        /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
+        /// names does not exist or is not a folder.</exception>
+        /// <exception cref="System.IO.FileNotFoundException">This instance is the opener, and its owner has not created a buffer yet.</exception>
+        /// <exception cref="InvalidOperationException">This instance is the opener, and its owner had not finished creating a buffer
+        /// after about 1 s. Or, on Windows, an RpcBuffer from SharedMemory 2.3 or earlier holds the channel, which this version
+        /// cannot share.</exception>
+        /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
+        /// open by an earlier opener.</exception>
+        public RpcBuffer(string name, Func<ulong, byte[], CancellationToken, Task<byte[]>> asyncRemoteCallHandlerWithResult, RpcBufferOptions options) :
+            this(name, options, handlerTakesToken: true)
+        {
+            asyncCancellableHandlerWithResult = asyncRemoteCallHandlerWithResult;
+        }
+
+        /// <summary>
         /// Construct a new RpcBuffer with the settings in <paramref name="options"/>
         /// </summary>
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
@@ -1094,7 +1250,16 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, RpcBufferOptions options) :
-            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options))
+            this(name, options, handlerTakesToken: false)
+        {
+        }
+
+        /// <summary>
+        /// The constructor that those with options share. Whether the handler takes a cancellation token is known here, before the
+        /// thread that reads requests starts.
+        /// </summary>
+        private RpcBuffer(string name, RpcBufferOptions options, bool handlerTakesToken) :
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options), handlerTakesToken)
         {
         }
 
@@ -1165,7 +1330,7 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None, handlerTakesToken: false)
         {
         }
 
@@ -1174,8 +1339,9 @@ namespace SharedMemory
         /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's. <paramref name="dispatch"/>
         /// is <see cref="RpcBufferOptions.Dispatch"/> and <paramref name="errorDetail"/> <see cref="RpcBufferOptions.ErrorDetail"/>,
         /// or <see cref="RpcDispatch.Concurrent"/> and <see cref="RpcErrorDetail.None"/> for today's.
+        /// <paramref name="handlerTakesToken"/> is whether the handler takes a cancellation token.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail, bool handlerTakesToken)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1205,6 +1371,10 @@ namespace SharedMemory
             {
                 handlerQueue = new Queue<RpcRequest>();
                 pumpHandlers = PumpHandlers;
+            }
+            if (handlerTakesToken)
+            {
+                handlerCancellations = new ConcurrentDictionary<ulong, CancellationTokenSource>();
             }
 
             // A subclass's SendMessage may run code after awaiting the base one, so its blocking requests take the
@@ -2028,6 +2198,11 @@ namespace SharedMemory
         // reading a packet makes no closure for it
         void StartHandling(RpcRequest request)
         {
+            if (handlerCancellations != null)
+            {
+                AddHandlerCancellation(request.MsgId);
+            }
+
             if (handlerQueue != null)
             {
                 EnqueueHandling(request);
@@ -2049,6 +2224,35 @@ namespace SharedMemory
                     {
                         throw;
                     }
+                }
+            });
+        }
+
+        // Makes the token source of a complete request, before its handler can start
+        void AddHandlerCancellation(ulong msgId)
+        {
+            var cancellation = new CancellationTokenSource();
+            handlerCancellations[msgId] = cancellation;
+            if (Disposed)
+            {
+                // Dispose may have gone through the table already
+                CancelHandler(cancellation);
+            }
+        }
+
+        // Cancels a handler's token, on the thread pool: what waits on the token, the rest of the handler included, can run
+        // inside the call, and neither the read thread nor the caller of Dispose is to run it
+        static void CancelHandler(CancellationTokenSource cancellation)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    cancellation.Cancel();
+                }
+                catch (AggregateException)
+                {
+                    // What the program registered on the token threw
                 }
             });
         }
@@ -2160,6 +2364,9 @@ namespace SharedMemory
 
         async Task ProcessCallHandler(RpcRequest request, CancellationToken cancellationToken = default)
         {
+            CancellationTokenSource cancellation = null;
+            handlerCancellations?.TryGetValue(request.MsgId, out cancellation);
+            var handlerToken = cancellation?.Token ?? CancellationToken.None;
             try
             {
                 byte[] result = null;
@@ -2182,6 +2389,23 @@ namespace SharedMemory
                     else if (AsyncRemoteCallHandlerWithResult != null)
                     {
                         result = await AsyncRemoteCallHandlerWithResult(request.MsgId, request.Data)
+                            .ConfigureAwait(false);
+                    }
+                    else if (cancellableHandler != null)
+                    {
+                        cancellableHandler(request.MsgId, request.Data, handlerToken);
+                    }
+                    else if (asyncCancellableHandler != null)
+                    {
+                        await asyncCancellableHandler(request.MsgId, request.Data, handlerToken).ConfigureAwait(false);
+                    }
+                    else if (cancellableHandlerWithResult != null)
+                    {
+                        result = cancellableHandlerWithResult(request.MsgId, request.Data, handlerToken);
+                    }
+                    else if (asyncCancellableHandlerWithResult != null)
+                    {
+                        result = await asyncCancellableHandlerWithResult(request.MsgId, request.Data, handlerToken)
                             .ConfigureAwait(false);
                     }
                     else
@@ -2218,6 +2442,10 @@ namespace SharedMemory
                 {
                     SendErrorWithDetail(request.MsgId, ex);
                 }
+            }
+            finally
+            {
+                handlerCancellations?.TryRemove(request.MsgId, out cancellation);
             }
         }
 
@@ -2326,7 +2554,8 @@ namespace SharedMemory
         /// Waits up to about 1 s in all for the thread that reads the buffer to stop and for a send under way to end, then closes the
         /// buffers; past that, they close in the background once they are free (see <see cref="DisposeFinished"/>). It does not wait
         /// for request handlers still running, so their replies may not be sent. Requests still waiting for their handler under
-        /// <see cref="RpcDispatch.Ordered"/> are dropped.
+        /// <see cref="RpcDispatch.Ordered"/> are dropped. The token of each handler that takes one and is still running is cancelled,
+        /// on a thread-pool thread.
         /// </summary>
         public void Dispose()
         {
@@ -2358,6 +2587,15 @@ namespace SharedMemory
                 {
                     handlerQueue.Clear();
                     Volatile.Write(ref queuedRequests, 0);
+                }
+            }
+
+            // The handlers still running that take a token are told
+            if (handlerCancellations != null)
+            {
+                foreach (var handling in handlerCancellations)
+                {
+                    CancelHandler(handling.Value);
                 }
             }
 
@@ -2402,6 +2640,10 @@ namespace SharedMemory
                 AsyncRemoteCallHandler = null;
                 RemoteCallHandlerWithResult = null;
                 AsyncRemoteCallHandlerWithResult = null;
+                cancellableHandler = null;
+                asyncCancellableHandler = null;
+                cancellableHandlerWithResult = null;
+                asyncCancellableHandlerWithResult = null;
 
                 if (WriteBuffer != null)
                 {
