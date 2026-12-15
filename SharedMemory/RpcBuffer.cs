@@ -233,10 +233,14 @@ namespace SharedMemory
     {
         internal const int Size = 32; // and the HeaderLength this version writes
 
-        // The one flag this version knows, and only on an error: the end that sent the error did not understand the message it
-        // answers, of a type that end does not know or a request with a flag. Any other bit, or this one on a request or a
-        // response, is not understood
+        // The flags this version knows, both only on an error. Any other bit, or one of these on a request or a response, is
+        // not understood.
+        // NotUnderstood: the end that sent the error did not understand the message it answers, of a type that end does not
+        // know or a request with a flag
         internal const ushort NotUnderstood = 1;
+        // ErrorDetail: the error's payload is the text of the exception its sender's handler threw, in UTF-8. A reader that
+        // does not know the flag fails the request without reading the payload, so the text never goes without it
+        internal const ushort ErrorDetail = 2;
 
         [FieldOffset(0)] public byte HeaderLength; // bytes from the start of the packet to its payload
         [FieldOffset(1)] public MessageType MsgType;
@@ -321,7 +325,8 @@ namespace SharedMemory
         /// </summary>
         Failed = 1,
         /// <summary>
-        /// The other end's handler threw.
+        /// The other end's handler threw. <see cref="RpcResponse.ErrorMessage"/> holds its text when that end sends error
+        /// detail (<see cref="RpcBufferOptions.ErrorDetail"/>).
         /// </summary>
         RemoteError = 2,
         /// <summary>
@@ -364,11 +369,12 @@ namespace SharedMemory
             this.Status = success ? RpcResponseStatus.Ok : RpcResponseStatus.Failed;
         }
 
-        internal RpcResponse(RpcResponseStatus status, byte[] data)
+        internal RpcResponse(RpcResponseStatus status, byte[] data, string errorMessage = null)
         {
             this.Success = status == RpcResponseStatus.Ok;
             this.Data = data;
             this.Status = status;
+            this.ErrorMessage = errorMessage;
         }
 
         /// <summary>
@@ -380,6 +386,12 @@ namespace SharedMemory
         /// Why the call ended as it did. <see cref="RpcResponseStatus.Ok"/> exactly when <see cref="Success"/> is true.
         /// </summary>
         public RpcResponseStatus Status { get; }
+
+        /// <summary>
+        /// The text of the exception the other end's handler threw, when that end sends error detail
+        /// (<see cref="RpcBufferOptions.ErrorDetail"/>); otherwise null.
+        /// </summary>
+        public string ErrorMessage { get; }
 
         /// <summary>
         /// The returned result (if applicable)
@@ -712,6 +724,7 @@ namespace SharedMemory
         private readonly int bufferNodeCount;
         private readonly int msgBufferLength; // The amount of room left in the node after protocol header
         private readonly bool sendMessageOverridden;
+        private readonly RpcErrorDetail errorDetail; // what this end tells the other when its handler throws
 
         // The send loop's packet, which writePacket writes into a node of the write buffer: its header, which says where its
         // bytes are in the message, and the message. Only the holder of the send lock sets or reads them, and writePacket runs
@@ -872,9 +885,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandler">Action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
-        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
-        /// circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -883,7 +896,8 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
-        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -905,9 +919,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandler">Asynchronous action to handle requests with no response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
-        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
-        /// circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -916,7 +930,8 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
-        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -938,9 +953,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="remoteCallHandlerWithResult">Function to handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
-        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
-        /// circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -949,7 +964,8 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
-        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -971,9 +987,9 @@ namespace SharedMemory
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="asyncRemoteCallHandlerWithResult">Function to asynchronously handle requests with a response.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
-        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
-        /// circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -982,7 +998,8 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
-        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -1003,9 +1020,9 @@ namespace SharedMemory
         /// </summary>
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
         /// <param name="options">The sizes of the channel's two circular buffers, which the owner uses and an opener takes from its owner,
-        /// on Linux and macOS the folder of the channel's files, which both ends must give, and how this end runs its handler. Read
-        /// once, and checked before anything is made, but for <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's
-        /// circular buffers check.</param>
+        /// on Linux and macOS the folder of the channel's files, which both ends must give, how this end runs its handler, and what it
+        /// tells the other end when its handler throws. Read once, and checked before anything is made, but for
+        /// <see cref="RpcBufferOptions.BufferNodeCount"/>, which the owner's circular buffers check.</param>
         /// <remarks>Runs <see cref="RpcProtocol.V2"/>, the one protocol. The first instance on a channel is its owner and creates the two
         /// circular buffers, one after the other; the second is its opener and opens them. An opener waits up to about 1 s for each buffer
         /// its owner has created but not finished, and fails if its owner has not created a buffer yet. Either end can be made with options
@@ -1014,7 +1031,8 @@ namespace SharedMemory
         /// <exception cref="ArgumentException"><see cref="RpcBufferOptions.UnixDirectory"/> is not an absolute path: it is empty, does not start
         /// with <c>/</c>, or holds a NUL character.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="RpcBufferOptions.BufferCapacity"/> is less than 256 bytes or more than 1 MB.
-        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>.
+        /// -or- <see cref="RpcBufferOptions.Dispatch"/> is not a value of <see cref="RpcDispatch"/>, or
+        /// <see cref="RpcBufferOptions.ErrorDetail"/> is not a value of <see cref="RpcErrorDetail"/>.
         /// -or- This instance is the owner, and <see cref="RpcBufferOptions.BufferNodeCount"/> is less than 2.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">On Linux and macOS, the folder that <see cref="RpcBufferOptions.UnixDirectory"/>
         /// names does not exist or is not a folder.</exception>
@@ -1025,7 +1043,7 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, RpcBufferOptions options) :
-            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options))
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, DispatchOf(options), ErrorDetailOf(options))
         {
         }
 
@@ -1067,6 +1085,17 @@ namespace SharedMemory
         }
 
         /// <summary>
+        /// The fourth: <see cref="RpcBufferOptions.ErrorDetail"/>, read once, a value that <see cref="RpcErrorDetail"/> defines.
+        /// </summary>
+        static RpcErrorDetail ErrorDetailOf(RpcBufferOptions options)
+        {
+            RpcErrorDetail detail = options.ErrorDetail;
+            if (detail != RpcErrorDetail.None && detail != RpcErrorDetail.Message && detail != RpcErrorDetail.Full)
+                throw new ArgumentOutOfRangeException(nameof(options), detail, "ErrorDetail is not a value of RpcErrorDetail");
+            return detail;
+        }
+
+        /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
         /// <param name="name">The unique channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
@@ -1085,16 +1114,17 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, RpcDispatch.Concurrent, RpcErrorDetail.None)
         {
         }
 
         /// <summary>
         /// The constructor that today's and the constructors with options share. <paramref name="unixFolder"/> is the folder that
         /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's. <paramref name="dispatch"/>
-        /// is <see cref="RpcBufferOptions.Dispatch"/>, or <see cref="RpcDispatch.Concurrent"/> for today's.
+        /// is <see cref="RpcBufferOptions.Dispatch"/> and <paramref name="errorDetail"/> <see cref="RpcBufferOptions.ErrorDetail"/>,
+        /// or <see cref="RpcDispatch.Concurrent"/> and <see cref="RpcErrorDetail.None"/> for today's.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount, RpcDispatch dispatch, RpcErrorDetail errorDetail)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1119,6 +1149,7 @@ namespace SharedMemory
 
             Statistics = new RpcStatistics();
 
+            this.errorDetail = errorDetail;
             if (dispatch == RpcDispatch.Ordered)
             {
                 handlerQueue = new Queue<RpcRequest>();
@@ -1718,7 +1749,7 @@ namespace SharedMemory
 
                         // A reply with a flag this version does not know fails its request. Like every reply, it is not
                         // answered, so that two ends never answer each other's replies
-                        int knownFlags = header.MsgType == MessageType.ErrorInRpc ? RpcPacketHeader.NotUnderstood : 0;
+                        int knownFlags = header.MsgType == MessageType.ErrorInRpc ? RpcPacketHeader.NotUnderstood | RpcPacketHeader.ErrorDetail : 0;
                         if ((header.Flags & ~knownFlags) != 0)
                         {
                             DropMessage(header);
@@ -1805,8 +1836,13 @@ namespace SharedMemory
                         }
                         else if (header.MsgType == MessageType.ErrorInRpc)
                         {
+                            // An error flagged as carrying its text gives the text, and no data. Any other error's payload,
+                            // which only a subclass sends, is the response's data, as it was before the flag
                             var status = (header.Flags & RpcPacketHeader.NotUnderstood) != 0 ? RpcResponseStatus.NotUnderstood : RpcResponseStatus.RemoteError;
-                            CompleteRequest(request, new RpcResponse(status, request.Data), true);
+                            var failure = (header.Flags & RpcPacketHeader.ErrorDetail) != 0
+                                ? new RpcResponse(status, null, request.Data == null ? string.Empty : Encoding.UTF8.GetString(request.Data))
+                                : new RpcResponse(status, request.Data);
+                            CompleteRequest(request, failure, true);
                         }
                         else if (header.MsgType == MessageType.RpcRequest)
                         {
@@ -2022,11 +2058,70 @@ namespace SharedMemory
                         .ConfigureAwait(false);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                await SendMessage(MessageType.ErrorInRpc, CreateMessageRequest(), null, request.MsgId)
-                    .ConfigureAwait(false);
+                if (errorDetail == RpcErrorDetail.None)
+                {
+                    await SendMessage(MessageType.ErrorInRpc, CreateMessageRequest(), null, request.MsgId)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    SendErrorWithDetail(request.MsgId, ex);
+                }
             }
+        }
+
+        // Answers a request whose handler threw with an error that carries the exception's text, flagged ErrorDetail. It is
+        // written directly, as the not-understood reply is, and not through SendMessage, which cannot carry the flag: an
+        // override that forwarded the payload in a message of its own would send the text unflagged, and a caller on an
+        // earlier version would take it for the response's data
+        void SendErrorWithDetail(ulong msgId, Exception exception)
+        {
+            var text = ErrorText(exception, errorDetail == RpcErrorDetail.Full, msgBufferLength);
+            if (WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp()) == RpcResponseStatus.Ok)
+            {
+                Statistics.MessageSent(MessageType.ErrorInRpc, text.Length);
+            }
+        }
+
+        // An exception's text as UTF-8, with no byte-order mark: its type and message, or with full its ToString(). At most
+        // maxBytes long, so that it fits one packet, and cut at the end of a character
+        internal static byte[] ErrorText(Exception exception, bool full, int maxBytes)
+        {
+            string text;
+            try
+            {
+                text = full ? exception.ToString() : exception.GetType().FullName + ": " + exception.Message;
+            }
+            catch (Exception)
+            {
+                // An exception whose own Message or ToString throws
+                text = exception.GetType().FullName;
+            }
+
+            // A character takes at least one byte, so no more than maxBytes characters can fit. This bounds the encoding of
+            // a very long text; the cut does not split a surrogate pair
+            if (text.Length > maxBytes)
+            {
+                text = text.Substring(0, char.IsHighSurrogate(text[maxBytes - 1]) ? maxBytes - 1 : maxBytes);
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length <= maxBytes)
+            {
+                return bytes;
+            }
+
+            // Back to the start of the character that crosses the limit: its first byte is the one that is not 10xxxxxx
+            int length = maxBytes;
+            while (length > 0 && (bytes[length] & 0xC0) == 0x80)
+            {
+                length--;
+            }
+            var cut = new byte[length];
+            Buffer.BlockCopy(bytes, 0, cut, 0, length);
+            return cut;
         }
 
         #region IDisposable

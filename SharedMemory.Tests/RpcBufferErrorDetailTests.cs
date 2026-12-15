@@ -35,7 +35,8 @@ using static SharedMemoryTests.RpcPackets;
 namespace SharedMemoryTests
 {
     /// <summary>
-    /// Why a call failed: <see cref="RpcResponse.Status"/> for each way a call can end.
+    /// Why a call failed: <see cref="RpcResponse.Status"/> for each way a call can end, and the text of a handler's exception,
+    /// which <see cref="RpcBufferOptions.ErrorDetail"/> sends and <see cref="RpcResponse.ErrorMessage"/> holds.
     /// Several tests stand in for the peer at the ring level: the owner of channel "x" reads "x_Owner_SharedMemory_MMF" and
     /// writes "x_Opener_SharedMemory_MMF".
     /// </summary>
@@ -339,6 +340,337 @@ namespace SharedMemoryTests
             Assert.AreEqual("RpcResponse: Ok, success True, data null; ErrorInRpc: Ok, success True, data null", string.Join("; ", owner.Replies));
         }
 
+        static RpcBufferOptions Detail(RpcErrorDetail detail)
+        {
+            return new RpcBufferOptions { BufferCapacity = Capacity, ErrorDetail = detail };
+        }
+
+        const string Boom = "System.InvalidOperationException: boom";
+
+        [TestMethod]
+        public void ErrorDetail_DefaultsToNone()
+        {
+            Assert.AreEqual(RpcErrorDetail.None, new RpcBufferOptions().ErrorDetail);
+        }
+
+        [TestMethod]
+        public void ErrorDetail_Message_ArrivesAsTypeAndMessage()
+        {
+            // A handler that throws, and an asynchronous one whose task fails; the second on the opener, called by its owner
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.Message)));
+            var opener = Own(new RpcBuffer(name));
+            var owner2 = Own(new RpcBuffer(name + "-async", bufferCapacity: Capacity));
+            Own(new RpcBuffer(name + "-async", (Func<ulong, byte[], Task<byte[]>>)(async (msgId, payload) =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.Message)));
+
+            var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+            var async = owner2.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+
+            Assert.AreEqual(
+                $"RemoteError, success False, data null, error \"{Boom}\"; asynchronous: RemoteError, success False, data null, error \"{Boom}\"",
+                $"{DescribeError(response)}; asynchronous: {DescribeError(async)}");
+        }
+
+        [TestMethod]
+        public void ErrorDetail_Full_ArrivesAsToString()
+        {
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.Full)));
+            var opener = Own(new RpcBuffer(name));
+
+            var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+
+            var text = response.ErrorMessage ?? "";
+            Assert.AreEqual(
+                "RemoteError, success False, data null; starts with the type and message True, has a stack trace True",
+                $"{Describe(response)}; starts with the type and message {text.StartsWith(Boom, StringComparison.Ordinal)}, has a stack trace {text.Contains("   at ")}",
+                text);
+        }
+
+        [TestMethod]
+        public void ErrorDetail_PacketHasFlag2AndTheText()
+        {
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.Message)));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 0x1122, 0, new byte[] { 1 }, 1, 1));
+            var error = ReadPacketBytes(fromOwner, 3000);
+            PacketHeader more;
+            var wroteMore = TryReadPacket(fromOwner, 300, out more);
+
+            // A 32-byte header: an error, flags 2, 38 bytes in all and in this packet, answering 0x1122. Then the text
+            Assert.AreEqual(
+                "20 03 02 00 26 00 00 00 <MsgId> 22 11 00 00 00 00 00 00 00 00 00 00 26 00 00 00 " +
+                "53 79 73 74 65 6D 2E 49 6E 76 61 6C 69 64 4F 70 65 72 61 74 69 6F 6E 45 78 63 65 70 74 69 6F 6E 3A 20 62 6F 6F 6D; " +
+                $"the text \"{Boom}\"; wrote more False",
+                $"{Hex(error)}; the text \"{(error.Length > HeaderSize ? Encoding.UTF8.GetString(error, HeaderSize, error.Length - HeaderSize) : "")}\"; wrote more {wroteMore}");
+        }
+
+        [TestMethod]
+        public void ErrorDetail_LongText_IsCutToOnePacketAtACharacter()
+        {
+            // Messages of 1,000 characters that take one, two, three and four bytes each in UTF-8, the last as two chars.
+            // A packet holds 224 bytes here, 34 of them the exception's type, the colon and the space
+            const string prefix = "System.InvalidOperationException: ";
+            var cases = new[]
+            {
+                Tuple.Create("one byte", "a", 190),
+                Tuple.Create("two bytes", "é", 95),
+                Tuple.Create("three bytes", "€", 63),
+                Tuple.Create("four bytes", "\U0001F600", 47),
+            };
+            var outcomes = new List<string>();
+            var expected = new List<string>();
+            foreach (var c in cases)
+            {
+                var message = string.Concat(Enumerable.Repeat(c.Item2, 1000));
+                var channel = name + "-" + c.Item1.Replace(' ', '-');
+                var owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+                {
+                    throw new InvalidOperationException(message);
+                }), Detail(RpcErrorDetail.Message)));
+                var opener = Own(new RpcBuffer(channel));
+
+                var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+
+                var kept = prefix + string.Concat(Enumerable.Repeat(c.Item2, c.Item3));
+                int bytes = Encoding.UTF8.GetByteCount(kept);
+                outcomes.Add($"{c.Item1}: {response.Status}, the first {c.Item3} characters {response.ErrorMessage == kept}, " +
+                    $"error packets {owner.Statistics.PacketsWritten} of {owner.Statistics.WritingLastPacketSize} bytes, fits {bytes <= PacketPayload}");
+                expected.Add($"{c.Item1}: RemoteError, the first {c.Item3} characters True, error packets 1 of {bytes} bytes, fits True");
+            }
+
+            Assert.AreEqual(string.Join("\n", expected), string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
+        public void ErrorText_IsCutAtACharacterAndNeverPastTheLimit()
+        {
+            // Every limit from 1 to 60 bytes, for a text that mixes characters of one to four bytes and a lone surrogate
+            var exception = new InvalidOperationException("aé€\U0001F600b\uD83D \U0001F600€é");
+            var whole = Encoding.UTF8.GetString(RpcBuffer.ErrorText(exception, false, 10000));
+            var failures = new List<string>();
+            for (int limit = 1; limit <= 60; limit++)
+            {
+                var bytes = RpcBuffer.ErrorText(exception, false, limit);
+                var text = new UTF8Encoding(false, true).GetString(bytes); // throws on a character cut short
+                // The cut loses less than one character: at most three bytes, where the whole text is longer than the limit
+                if (bytes.Length > limit || !whole.StartsWith(text, StringComparison.Ordinal) ||
+                    bytes.Length < Math.Min(limit, Encoding.UTF8.GetByteCount(whole)) - 3)
+                {
+                    failures.Add($"limit {limit}: {bytes.Length} bytes, \"{text}\"");
+                }
+            }
+
+            Assert.AreEqual("", string.Join("; ", failures), whole);
+        }
+
+        [TestMethod]
+        public void ErrorDetail_None_SendsTodaysError()
+        {
+            Own(new RpcBuffer(name, (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.None)));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            Own(new RpcBuffer(name + "-pair", (Func<ulong, byte[], byte[]>)((msgId, payload) =>
+            {
+                throw new InvalidOperationException("boom");
+            }), Detail(RpcErrorDetail.None)));
+            var opener = Own(new RpcBuffer(name + "-pair"));
+
+            // By hand, the bytes of an error from an RpcBuffer made without options. Then what a caller reads
+            WritePacket(toOwner, Packet(MessageType.RpcRequest, 0x1123, 0, new byte[] { 1 }, 1, 1));
+            var error = ReadPacketBytes(fromOwner, 3000);
+            var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+
+            Assert.AreEqual(
+                "20 03 00 00 00 00 00 00 <MsgId> 23 11 00 00 00 00 00 00 00 00 00 00 00 00 00 00; " +
+                "a caller reads: RemoteError, success False, data null, error null",
+                $"{Hex(error)}; a caller reads: {DescribeError(response)}");
+        }
+
+        [TestMethod]
+        public void ErrorWithPayloadAndNoFlag_KeepsItInData()
+        {
+            var owner = Own(new RpcBuffer(name, bufferCapacity: Capacity));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            // An error with a payload and no flag, which only a subclass that sends its own messages makes
+            var pending = owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 5000);
+            PacketHeader request;
+            Assert.IsTrue(TryReadPacket(fromOwner, 3000, out request), "the request did not arrive");
+            WritePacket(toOwner, Packet(MessageType.ErrorInRpc, 71, request.MsgId, Encoding.UTF8.GetBytes("boom"), 1, 1));
+
+            Assert.AreEqual("RemoteError, success False, data 62-6F-6F-6D, error null", DescribeError(pending.Result));
+        }
+
+        [TestMethod]
+        public void ErrorWithTheDetailFlag_GivesItsTextAndNoData()
+        {
+            var owner = Own(new RpcBuffer(name, bufferCapacity: Capacity));
+            var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
+            var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
+
+            // Errors flagged as carrying their text: one whose bytes are not UTF-8, one with no payload, one in three packets,
+            // and one that also has the not-understood flag
+            var three = Encoding.UTF8.GetBytes(new string('x', 2 * PacketPayload + 1));
+            var cases = new[]
+            {
+                Tuple.Create("not UTF-8", new byte[] { (byte)'a', 0xFF, (byte)'b' }, (ushort)2),
+                Tuple.Create("empty", new byte[0], (ushort)2),
+                Tuple.Create("three packets", three, (ushort)2),
+                Tuple.Create("with not-understood", Encoding.UTF8.GetBytes("why"), (ushort)3),
+            };
+            var outcomes = new List<string>();
+            foreach (var c in cases)
+            {
+                var pending = owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 5000);
+                PacketHeader request;
+                Assert.IsTrue(TryReadPacket(fromOwner, 3000, out request), "the request did not arrive");
+                int packets = c.Item2.Length == 0 ? 1 : (c.Item2.Length + PacketPayload - 1) / PacketPayload;
+                for (int packet = 1; packet <= packets; packet++)
+                {
+                    WritePacket(toOwner, WithFlags(Packet(MessageType.ErrorInRpc, 72, request.MsgId, c.Item2, packet, packets), c.Item3));
+                }
+                var response = pending.Result;
+                var text = response.ErrorMessage == null ? "null" : response.ErrorMessage.Length > 20 ? response.ErrorMessage.Length + " characters" : "\"" + response.ErrorMessage + "\"";
+                outcomes.Add($"{c.Item1}: {Describe(response)}, error {text}");
+            }
+
+            Assert.AreEqual(
+                "not UTF-8: RemoteError, success False, data null, error \"a�b\"\n" +
+                "empty: RemoteError, success False, data null, error \"\"\n" +
+                $"three packets: RemoteError, success False, data null, error {three.Length} characters\n" +
+                "with not-understood: NotUnderstood, success False, data null, error \"why\"",
+                string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
+        public void ErrorDetail_UndefinedValue_Throws()
+        {
+            var outcomes = new List<string>();
+            foreach (var value in new[] { -1, 3, 7 })
+            {
+                var channel = name + "-" + value;
+                string threw;
+                try
+                {
+                    Own(new RpcBuffer(channel, (Func<ulong, byte[], byte[]>)((id, payload) => payload),
+                        new RpcBufferOptions { BufferCapacity = Capacity, ErrorDetail = (RpcErrorDetail)value }));
+                    threw = "nothing";
+                }
+                catch (ArgumentOutOfRangeException ex)
+                {
+                    threw = ex.GetType().Name + " for " + ex.ParamName;
+                }
+                catch (Exception ex)
+                {
+                    threw = ex.GetType().Name;
+                }
+
+                // Nothing was created, so the name is free for a new owner
+                string next;
+                try
+                {
+                    var first = Own(new RpcBuffer(channel, (msgId, payload) => new byte[] { 2 }, bufferCapacity: Capacity));
+                    var opener = Own(new RpcBuffer(channel));
+                    var response = opener.RemoteRequest(new byte[] { 1 }, 2000);
+                    next = response.Success && first.IsChannelOwner ? "owner's reply " + response.Data[0] : "no owner's reply";
+                }
+                catch (Exception ex)
+                {
+                    next = "threw " + ex.GetType().Name;
+                }
+                outcomes.Add($"{value}: threw {threw}, next {next}");
+            }
+
+            Assert.AreEqual(
+                "-1: threw ArgumentOutOfRangeException for options, next owner's reply 2; 3: threw ArgumentOutOfRangeException for options, next owner's reply 2; " +
+                "7: threw ArgumentOutOfRangeException for options, next owner's reply 2",
+                string.Join("; ", outcomes));
+        }
+
+        [TestMethod]
+        public void ErrorWithDetail_DoesNotPassThroughASubclassSendMessage()
+        {
+            var outcomes = new List<string>();
+            foreach (var detail in new[] { RpcErrorDetail.Message, RpcErrorDetail.None })
+            {
+                var channel = name + "-" + detail;
+                var owner = Own(new SendMessageErrorCounter(channel, (msgId, payload) =>
+                {
+                    throw new InvalidOperationException("boom");
+                }, Detail(detail)));
+                var opener = Own(new RpcBuffer(channel));
+
+                var response = opener.RemoteRequest(new byte[] { 1 }, timeoutMs: 5000);
+                outcomes.Add($"{detail}: the override saw {owner.Errors} errors, errors sent {owner.Statistics.ErrorsSent}; the caller: {DescribeError(response)}");
+            }
+
+            Assert.AreEqual(
+                $"Message: the override saw 0 errors, errors sent 1; the caller: RemoteError, success False, data null, error \"{Boom}\"\n" +
+                "None: the override saw 1 errors, errors sent 1; the caller: RemoteError, success False, data null, error null",
+                string.Join("\n", outcomes));
+        }
+
+        static string DescribeError(RpcResponse response)
+        {
+            return $"{Describe(response)}, error {(response.ErrorMessage == null ? "null" : "\"" + response.ErrorMessage + "\"")}";
+        }
+
+        /// <summary>
+        /// The next packet in the ring, header and payload, or an empty array if none comes within the timeout.
+        /// </summary>
+        static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
+        {
+            var node = new byte[Capacity];
+            if (ring.Read(node, 0, timeoutMs) < HeaderSize)
+            {
+                return new byte[0];
+            }
+            var packet = new byte[node[0] + BitConverter.ToInt32(node, 28)];
+            Buffer.BlockCopy(node, 0, packet, 0, packet.Length);
+            return packet;
+        }
+
+        /// <summary>
+        /// A packet's bytes in hex, with the eight bytes of its own id, which differ from run to run, shown as &lt;MsgId&gt;.
+        /// </summary>
+        static string Hex(byte[] packet)
+        {
+            var text = new StringBuilder();
+            for (int i = 0; i < packet.Length; i++)
+            {
+                if (i == 8)
+                {
+                    text.Append(" <MsgId>");
+                    i = 15;
+                    continue;
+                }
+                if (i > 0)
+                {
+                    text.Append(' ');
+                }
+                text.Append(packet[i].ToString("X2"));
+            }
+            return text.ToString();
+        }
+
         static string Describe(RpcResponse response)
         {
             return $"{response.Status}, success {response.Success}, data {(response.Data == null ? "null" : BitConverter.ToString(response.Data))}";
@@ -373,6 +705,30 @@ namespace SharedMemoryTests
                 Thread.Sleep(10);
             }
             return true;
+        }
+
+        /// <summary>
+        /// Overrides SendMessage, and counts the errors that pass through it.
+        /// </summary>
+        class SendMessageErrorCounter : RpcBuffer
+        {
+            int errors;
+
+            public SendMessageErrorCounter(string name, Func<ulong, byte[], byte[]> handler, RpcBufferOptions options)
+                : base(name, handler, options)
+            {
+            }
+
+            public int Errors { get { return Volatile.Read(ref errors); } }
+
+            protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
+            {
+                if (msgType == MessageType.ErrorInRpc)
+                {
+                    Interlocked.Increment(ref errors);
+                }
+                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
+            }
         }
 
         /// <summary>

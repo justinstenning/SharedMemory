@@ -46,8 +46,28 @@ namespace SharedMemory
     }
 
     /// <summary>
+    /// What an <see cref="RpcBuffer"/> tells the other end when its handler throws.
+    /// </summary>
+    public enum RpcErrorDetail
+    {
+        /// <summary>
+        /// That it failed, and nothing else.
+        /// </summary>
+        None = 0,
+        /// <summary>
+        /// The exception's type and message, as "System.InvalidOperationException: the message".
+        /// </summary>
+        Message = 1,
+        /// <summary>
+        /// The exception's ToString(): type, message, inner exceptions and stack trace.
+        /// </summary>
+        Full = 2,
+    }
+
+    /// <summary>
     /// Options for an <see cref="RpcBuffer"/> channel, passed to its constructors that take options: the sizes of the channel's two
-    /// circular buffers, on Linux and macOS the folder of its files, and how this end runs its handler.
+    /// circular buffers, on Linux and macOS the folder of its files, how this end runs its handler, and what it tells the other
+    /// end when its handler throws.
     /// </summary>
     /// <remarks>
     /// <para>A constructor reads the options once, when it runs, and checks them before it creates or opens anything, but for
@@ -55,8 +75,8 @@ namespace SharedMemory
     /// constructors. The defaults give what the constructors without options do.</para>
     /// <para>Only the channel's owner, the first instance on it, uses <see cref="BufferCapacity"/> and <see cref="BufferNodeCount"/>:
     /// an opener takes its owner's sizes. Both ends use <see cref="UnixDirectory"/>: on Linux and macOS they meet only when both
-    /// give the same folder, or both give none. <see cref="Dispatch"/> applies to the end that sets it, owner or opener, and
-    /// the two ends need not agree.</para>
+    /// give the same folder, or both give none. <see cref="Dispatch"/> and <see cref="ErrorDetail"/> apply to the end that
+    /// sets them, owner or opener, and the two ends need not agree.</para>
     /// </remarks>
     public class RpcBufferOptions
     {
@@ -109,5 +129,24 @@ namespace SharedMemory
         /// <see cref="ArgumentOutOfRangeException"/>.</para>
         /// </remarks>
         public RpcDispatch Dispatch { get; set; } = RpcDispatch.Concurrent;
+
+        /// <summary>
+        /// What this end tells the other end when its handler throws. The default, <see cref="RpcErrorDetail.None"/>, sends only
+        /// that the request failed. The text crosses to the other process, so leave it at <see cref="RpcErrorDetail.None"/> when
+        /// the two ends do not trust each other.
+        /// </summary>
+        /// <remarks>
+        /// <para>With <see cref="RpcErrorDetail.Message"/> or <see cref="RpcErrorDetail.Full"/>, the caller at the other end reads
+        /// the text in <see cref="RpcResponse.ErrorMessage"/>. <see cref="RpcErrorDetail.Full"/> sends the exception's stack trace,
+        /// with the method names and, where the build has them, the file paths in it.</para>
+        /// <para>The text travels as UTF-8 in one packet. A text longer than a packet holds, 32 bytes less than the node size of
+        /// the channel's circular buffers, is cut short at the end of a character.</para>
+        /// <para>A caller running SharedMemory 2.4.0 does not read the text: its call fails as it does for an error without
+        /// detail.</para>
+        /// <para>A subclass's override of SendMessage is not called for an error that carries text.</para>
+        /// <para>A value that <see cref="RpcErrorDetail"/> does not define makes the constructor throw
+        /// <see cref="ArgumentOutOfRangeException"/>.</para>
+        /// </remarks>
+        public RpcErrorDetail ErrorDetail { get; set; } = RpcErrorDetail.None;
     }
 }
