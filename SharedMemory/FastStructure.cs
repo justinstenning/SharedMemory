@@ -240,7 +240,7 @@ namespace SharedMemory
 
             fixed (byte* p = &buffer[0])
             {
-#if NETCORE
+#if NET46Plus
                 Buffer.MemoryCopy(ptr, p + (index * elementSize), elementSize * count, elementSize * count);
 #else
                 UnsafeNativeMethods.CopyMemoryPtr(p + (index * elementSize), ptr, (uint)(elementSize * count));
@@ -300,7 +300,7 @@ namespace SharedMemory
             void* ptr = destination.ToPointer();
             fixed (byte* p = &buffer[0])
             {
-#if NETCORE
+#if NET46Plus
                 Buffer.MemoryCopy(p + (index * elementSize), ptr, elementSize * count, elementSize * count);
 #else
                 UnsafeNativeMethods.CopyMemoryPtr(ptr, p + (index * elementSize), (uint)(elementSize * count));
@@ -611,7 +611,7 @@ namespace SharedMemory
             generator.Emit(OpCodes.Ldarg_1);
             generator.Emit(OpCodes.Ldelema, typeof(T));
             generator.Emit(OpCodes.Stloc_0);
-#if NETCORE
+#if NET46Plus
             // Buffer.MemoryCopy(source, destination, destinationSizeInBytes, sourceBytesToCopy)
             if (intoArray)
             {
