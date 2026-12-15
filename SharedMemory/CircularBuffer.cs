@@ -85,7 +85,7 @@ namespace SharedMemory
         /// items. An empty item, which readers skip, is not counted.</remarks>
         public long DroppedItemCount
         {
-            get { return 0; }
+            get { return Interlocked.Read(ref _droppedItemCount); }
         }
 
         /// <summary>
@@ -234,6 +234,13 @@ namespace SharedMemory
         /// </summary>
         internal static Action<string> TryReadFoundAnItem;
 
+        // What this instance's writes do when no node is free, and how often a call looks again before its first wait: read from
+        // the options once, by the constructor
+        private readonly CircularBufferFullMode _fullMode;
+        private readonly int _spinCount;
+        // The items with at least one byte that this instance's writes have dropped
+        private long _droppedItemCount;
+
         /// <summary>
         /// What a reservation tells <see cref="RingStepped"/>. A call for one node that finds it at its first look tells
         /// nothing; a batch tells <see cref="TookBatch"/> whenever it takes its nodes.
@@ -261,6 +268,8 @@ namespace SharedMemory
         /// For tests: the processors a call that may spin takes the machine to have. Null outside tests.
         /// </summary>
         internal static Func<int> RingProcessorCount;
+
+        private static readonly int ProcessorCount = Environment.ProcessorCount;
 
         // The fit limit of a reservation that takes whatever item comes: today's calls, and the TryRead calls that take any size
         private const int AnySize = int.MaxValue;
@@ -518,6 +527,20 @@ namespace SharedMemory
                 NodeBufferSize = nodeBufferSize;
                 _requestedNodeCount = nodeCount;
                 _requestedNodeBufferSize = nodeBufferSize;
+            }
+
+            // Each read once: the value checked is the value the instance uses. Nothing is created or opened yet
+            var ringOptions = options as CircularBufferOptions;
+            if (ringOptions != null)
+            {
+                CircularBufferFullMode fullMode = ringOptions.FullMode;
+                if (fullMode != CircularBufferFullMode.Wait && fullMode != CircularBufferFullMode.Fail && fullMode != CircularBufferFullMode.DropOldest)
+                    throw new ArgumentOutOfRangeException("options", fullMode, "FullMode is not a CircularBufferFullMode value.");
+                int spinCount = ringOptions.SpinCount;
+                if (spinCount < 0)
+                    throw new ArgumentOutOfRangeException("options", spinCount, "SpinCount must be zero or more.");
+                _fullMode = fullMode;
+                _spinCount = spinCount;
             }
 
 #if NET10_0_OR_GREATER
@@ -854,7 +877,7 @@ namespace SharedMemory
         /// <summary>
         /// <see cref="TakeNodeForWriting"/> for up to <paramref name="maxCount"/> nodes, taken with one compare-and-swap: the
         /// first node, its index, and in <paramref name="count"/> how many were taken, at least one, the free nodes at the look
-        /// when there are fewer.
+        /// when there are fewer. When no node is free the call does what this instance's full mode says.
         /// </summary>
         /// <remarks>The node header's WriteStart is read before its ReadEnd. ReadEnd only moves forward, so one read late counts
         /// too few free nodes; the other order could count too many, and move WriteStart onto ReadEnd.</remarks>
@@ -863,6 +886,8 @@ namespace SharedMemory
             index = -1;
             count = 0;
             long deadline = Deadline(timeout);
+            int spins = SpinsNotCounted;
+            int drops = 0;
             for (bool firstLook = true; ; firstLook = false)
             {
                 if (!EnterForLook(firstLook))
@@ -871,6 +896,7 @@ namespace SharedMemory
                     return null;
                 }
                 bool leased = false;
+                bool lookAgain, dropped;
                 NamedEvent nodeAvailable;
                 try
                 {
@@ -911,7 +937,15 @@ namespace SharedMemory
                         return null;
                     }
 
-                    Stepped(RingStep.FoundNothing);
+                    // No room: what the full mode says
+                    int full = WhenFull(readEnd, timeout, deadline, ref drops);
+                    if (full == FullGiveUp)
+                    {
+                        reservation = Reservation.TimedOut;
+                        return null;
+                    }
+                    lookAgain = full != FullWait;
+                    dropped = full == FullDropped;
                     nodeAvailable = _nodeAvailable;
                 }
                 finally
@@ -920,11 +954,223 @@ namespace SharedMemory
                         Exit();
                 }
 
-                // No room is available: wait for a reader to free a node, then look again
+                // A drop freed a node, or a reader took the item first: look again at once. A call that has just dropped an
+                // item goes on to write whatever its token says; another looks at the token first
+                if (lookAgain)
+                {
+                    if (!dropped)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    continue;
+                }
+
+                // No room is available: look again a few times if the options say so, then wait for a reader to free a node
+                if (spins != 0 && SpinBeforeWait(ref spins, timeout, deadline, cancellationToken))
+                    continue;
                 Stepped(RingStep.Waiting);
                 if (!WaitBeforeNextLook(nodeAvailable, timeout, deadline, cancellationToken, out reservation))
                     return null;
             }
+        }
+
+        // What WhenFull tells a write that found no free node
+        private const int FullWait = 0;
+        private const int FullLookAgain = 1;
+        private const int FullGiveUp = 2;
+        private const int FullDropped = 3;
+
+        /// <summary>
+        /// What a write does that has found no free node, on a buffer whose owner has not shut down, as this instance's
+        /// <see cref="CircularBufferFullMode"/> says. The caller holds a lease on the mapping.
+        /// </summary>
+        /// <param name="readEnd">The node header's ReadEnd as the caller's look read it, when the node after WriteStart was
+        /// that one.</param>
+        /// <param name="timeout">The call's timeout in milliseconds.</param>
+        /// <param name="deadline">The call's deadline, from <see cref="Deadline"/>.</param>
+        /// <param name="drops">How many nodes this call has dropped, which a drop adds one to.</param>
+        /// <returns><see cref="FullWait"/> to wait for a reader, within the call's timeout; <see cref="FullLookAgain"/> to look
+        /// again at once, since a node was freed or a reader took the item first; <see cref="FullDropped"/> to look again at
+        /// once, having dropped an item; <see cref="FullGiveUp"/> to return as at the timeout.</returns>
+        /// <remarks>
+        /// <para>A drop is one more reader: it takes the oldest item with the compare-and-swap a reader makes, so an item a
+        /// reader took first is the reader's, and returns its node unread. It drops only while no read is in progress, since
+        /// ReadEnd moves forward only over nodes returned in order: behind a reader part-way through an older item a drop would
+        /// free nothing, and the write waits for that reader instead.</para>
+        /// <para>Whether a read is in progress is judged against the ReadEnd the caller's look read, not one read again. ReadStart
+        /// and that ReadEnd then sat together from the look to the swap, so the buffer was still full when the item was taken; a
+        /// ReadEnd read again could match after a reader took and returned the oldest item, and a second item would go with a
+        /// node already free.</para>
+        /// <para>The node a drop frees goes to whichever writer takes it first, so one call may drop more than once. It drops at
+        /// most as many nodes as the buffer has, and after its first drop none past its deadline.</para>
+        /// </remarks>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private int WhenFull(int readEnd, int timeout, long deadline, ref int drops)
+        {
+            Stepped(RingStep.FoundNothing);
+            if (_fullMode == CircularBufferFullMode.Wait)
+                return FullWait;
+            if (_fullMode == CircularBufferFullMode.Fail)
+                return FullGiveUp;
+
+            int readStart = HeaderIndex(_nodeHeader->ReadStart, "ReadStart");
+            if (readStart != readEnd || readStart == HeaderIndex(_nodeHeader->WriteEnd, "WriteEnd"))
+            {
+                // A read is in progress, or writers hold every node: wait. But a ReadEnd that has moved since the look is a
+                // node freed since then, by a reader or by another writer's drop: look again at once, within the timeout
+                return HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd") != readEnd ? LookAgainInTime(timeout, deadline) : FullWait;
+            }
+            if (drops >= NodeCount || (drops > 0 && timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline))
+                return FullGiveUp;
+
+            Node* node = this[readStart];
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            if (Interlocked.CompareExchange(ref _nodeHeader->ReadStart, Next(readStart), readStart) != readStart)
+                return LookAgainInTime(timeout, deadline);
+#pragma warning restore 0420
+
+            // An empty node, from a write that failed or wrote nothing, is no item
+            bool item = Clamp(node->AmountWritten) != 0;
+            ReturnDroppedNode(node);
+            drops++;
+            if (item)
+                Interlocked.Increment(ref _droppedItemCount);
+            Stepped(RingStep.Dropped);
+            return FullDropped;
+        }
+
+        /// <summary>
+        /// <see cref="FullLookAgain"/> while the call has time left; <see cref="FullWait"/> once its deadline has passed, where
+        /// the wait ends the call. Other writers and readers could otherwise keep a call looking past its timeout.
+        /// </summary>
+        private static int LookAgainInTime(int timeout, long deadline)
+        {
+            return timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline ? FullWait : FullLookAgain;
+        }
+
+        /// <summary>
+        /// <see cref="ReturnNode"/> for a node that a drop took: makes it available for writing without setting the "node
+        /// available" event for it.
+        /// </summary>
+        /// <remarks>The write that dropped the item takes the node itself at its next look. Setting the event first would
+        /// hand the node to a second writer waiting on it, time after time, while this one dropped again for each. The event
+        /// is still set for a node past the dropped one, which a reader returned and this walk frees. A subclass that
+        /// overrides <see cref="ReturnNode"/> is given the node, as it is given the node of a read.</remarks>
+        private void ReturnDroppedNode(Node* node)
+        {
+            if (Overrides(ref _overridesReturnNode, "ReturnNode"))
+            {
+                ReturnNode(node);
+                return;
+            }
+
+            node->AmountWritten = 0;
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            Interlocked.Exchange(ref node->DoneRead, 1);
+
+            bool writerAtTheBoundary = false;
+            for (int freed = 0; ; )
+            {
+                int blockIndex = HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd");
+                node = this[blockIndex];
+                if (Interlocked.CompareExchange(ref node->DoneRead, 0, 1) != 1)
+                    break;
+
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // The flag was the node's next return, made before ReadEnd came round to it: give it back
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
+
+                // The first node freed is the dropped one, unless another reader's walk freed it first: then the event is
+                // not set for the next node either, and a writer waiting for it looks again within its slice
+                if (freed++ > 0 && Prev(blockIndex) == HeaderIndex(_nodeHeader->WriteStart, "WriteStart"))
+                    writerAtTheBoundary = true;
+            }
+#pragma warning restore 0420
+
+            if (writerAtTheBoundary)
+                _nodeAvailable.Set();
+        }
+
+        // Whether this instance's type overrides ReturnNode: 0 until a batch or a drop first asks, then 1 for no and 2 for yes
+        private int _overridesReturnNode;
+
+        /// <summary>
+        /// Whether this instance's type overrides <see cref="PostNode"/> or <see cref="ReturnNode"/>, asked once and kept in
+        /// <paramref name="known"/>.
+        /// </summary>
+        private bool Overrides(ref int known, string methodName)
+        {
+            int overrides = known;
+            if (overrides == 0)
+            {
+                overrides = 1;
+                if (GetType() != typeof(CircularBuffer))
+                {
+#if NET10_0_OR_GREATER
+                    // Asked of a delegate, as the constructor asks for the reservations
+                    NodeDelegate method = methodName == "PostNode" ? new NodeDelegate(PostNode) : new NodeDelegate(ReturnNode);
+                    if (method.Method.DeclaringType != typeof(CircularBuffer))
+                        overrides = 2;
+#else
+                    for (Type type = GetType(); type != typeof(CircularBuffer) && overrides == 1; type = type.BaseType)
+                    {
+                        MethodInfo method = type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, new[] { typeof(Node*) }, null);
+                        if (method != null && method.GetBaseDefinition().DeclaringType == typeof(CircularBuffer))
+                            overrides = 2;
+                    }
+#endif
+                }
+                known = overrides;
+            }
+            return overrides == 2;
+        }
+
+#if NET10_0_OR_GREATER
+        private delegate void NodeDelegate(Node* node);
+#endif
+
+        // A call's spins before it has found nothing for the first time, when its budget is counted
+        private const int SpinsNotCounted = -1;
+
+        /// <summary>
+        /// One pause of a call that has found nothing and has not waited yet, when the options' spin count allows one: the call
+        /// then looks again in place of waiting. The pauses double from 1 to 64 iterations.
+        /// </summary>
+        /// <param name="spins">The looks the call may still make before its first wait: <see cref="SpinsNotCounted"/> at its
+        /// first miss, and 0 once it has made them all, which it stays at however long the call then waits.</param>
+        /// <param name="timeout">The call's timeout in milliseconds. A call with a timeout of 0 never waits, so it never spins.</param>
+        /// <param name="deadline">The call's deadline, from <see cref="Deadline"/>, which ends the spinning.</param>
+        /// <param name="cancellationToken">A Try call's token, looked at after the last pause.</param>
+        /// <returns>true to look again; false to wait.</returns>
+        /// <exception cref="OperationCanceledException">The token was cancelled by the end of the last pause.</exception>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private bool SpinBeforeWait(ref int spins, int timeout, long deadline, CancellationToken cancellationToken)
+        {
+            if (spins == SpinsNotCounted)
+            {
+                // On one processor nothing can change while this thread spins
+                spins = 0;
+                if (_spinCount > 0 && (timeout > 0 || timeout == Timeout.Infinite))
+                {
+                    Func<int> processors = RingProcessorCount;
+                    if ((processors != null ? processors() : ProcessorCount) > 1)
+                        spins = _spinCount;
+                }
+            }
+            if (spins == 0)
+                return false;
+            if (timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline)
+            {
+                spins = 0;
+                return false;
+            }
+
+            int made = _spinCount - spins;
+            Thread.SpinWait(made < 6 ? 1 << made : 64);
+            if (--spins == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            return true;
         }
 
         /// <summary>
@@ -1839,6 +2085,7 @@ namespace SharedMemory
             amount = 0;
             long deadline = Deadline(timeout);
             int skips = 0;
+            int spins = SpinsNotCounted;
             for (bool firstLook = true; ; firstLook = false)
             {
                 if (!EnterForLook(firstLook))
@@ -1945,7 +2192,9 @@ namespace SharedMemory
                     continue;
                 }
 
-                // No data is available: wait for a writer to post a node, then look again
+                // No data is available: look again a few times if the options say so, then wait for a writer to post a node
+                if (spins != 0 && SpinBeforeWait(ref spins, timeout, deadline, cancellationToken))
+                    continue;
                 Stepped(RingStep.Waiting);
                 if (!WaitBeforeNextLook(dataExists, timeout, deadline, cancellationToken, out reservation))
                     return null;
@@ -3328,44 +3577,8 @@ namespace SharedMemory
             }
         }
 
-        // Whether this instance's type overrides PostNode or ReturnNode: 0 until a batch first asks, then 1 for no and 2 for yes
+        // Whether this instance's type overrides PostNode, as _overridesReturnNode is for ReturnNode
         private int _overridesPostNode;
-        private int _overridesReturnNode;
-
-        /// <summary>
-        /// Whether this instance's type overrides <see cref="PostNode"/> or <see cref="ReturnNode"/>, asked once and kept in
-        /// <paramref name="known"/>.
-        /// </summary>
-        private bool Overrides(ref int known, string methodName)
-        {
-            int overrides = known;
-            if (overrides == 0)
-            {
-                overrides = 1;
-                if (GetType() != typeof(CircularBuffer))
-                {
-#if NET10_0_OR_GREATER
-                    // Asked of a delegate, as the constructor asks for the reservations
-                    NodeDelegate method = methodName == "PostNode" ? new NodeDelegate(PostNode) : new NodeDelegate(ReturnNode);
-                    if (method.Method.DeclaringType != typeof(CircularBuffer))
-                        overrides = 2;
-#else
-                    for (Type type = GetType(); type != typeof(CircularBuffer) && overrides == 1; type = type.BaseType)
-                    {
-                        MethodInfo method = type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, new[] { typeof(Node*) }, null);
-                        if (method != null && method.GetBaseDefinition().DeclaringType == typeof(CircularBuffer))
-                            overrides = 2;
-                    }
-#endif
-                }
-                known = overrides;
-            }
-            return overrides == 2;
-        }
-
-#if NET10_0_OR_GREATER
-        private delegate void NodeDelegate(Node* node);
-#endif
 
         // The claims' exceptions, built out of line as the Try calls' are
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
