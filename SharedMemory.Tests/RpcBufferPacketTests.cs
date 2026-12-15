@@ -376,13 +376,13 @@ namespace SharedMemoryTests
 
         /// <summary>
         /// Reads a message's packets from the ring, up to the one that ends it: the payload bytes in each, and, if the message is
-        /// given, whether they are its bytes. Stops at a packet whose offset or length is not what its place and size say.
+        /// given, whether they are its bytes. Stops at a packet whose offset, length or total is not what its place, its size and the packets before it say.
         /// </summary>
         static string ReadMessage(CircularBuffer ring, int nodeSize, byte[] message)
         {
             var sizes = new List<int>();
             var received = new List<byte>();
-            int payloadSize;
+            int payloadSize = -1;
             do
             {
                 var node = new byte[nodeSize];
@@ -392,11 +392,12 @@ namespace SharedMemoryTests
                     return string.Join(" ", sizes) + ", then no packet";
                 }
                 int offset = BitConverter.ToInt32(node, 24), length = BitConverter.ToInt32(node, 28);
-                if (offset != received.Count || read != node[0] + length)
+                int total = BitConverter.ToInt32(node, 4);
+                if (offset != received.Count || read != node[0] + length || (total != payloadSize && payloadSize != -1))
                 {
-                    return string.Join(" ", sizes) + $", then {read} bytes that say offset {offset} and length {length}";
+                    return string.Join(" ", sizes) + $", then {read} bytes that say offset {offset}, length {length} and {total} in all";
                 }
-                payloadSize = BitConverter.ToInt32(node, 4);
+                payloadSize = total;
                 sizes.Add(length);
                 received.AddRange(node.Skip(node[0]).Take(length));
             }

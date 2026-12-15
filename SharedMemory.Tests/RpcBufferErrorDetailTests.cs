@@ -25,6 +25,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -366,19 +367,15 @@ namespace SharedMemoryTests
                 {
                     Fill(fromOpener);
                     WritePacket(toOpener, Packet(MessageType.RpcRequest, 5, 0, new[] { payload }, 1, 1));
-                    var replying = WaitUntil(() => opener.Replying == 1, 5000);
-                    if (ends != "no room")
+                    var replying = ends == "no room" || WaitUntil(() => opener.IsSending, 5000);
+                    if (ends == "disposed")
                     {
-                        Thread.Sleep(100); // for it to start its wait
-                        if (ends == "disposed")
-                        {
-                            opener.Dispose();
-                        }
-                        else
-                        {
-                            fromOpener.Dispose();
-                            toOpener.Dispose();
-                        }
+                        opener.Dispose();
+                    }
+                    else if (ends == "channel closed")
+                    {
+                        fromOpener.Dispose();
+                        toOpener.Dispose();
                     }
                     WaitUntil(() => { lock (opener.Replies) { return opener.Replies.Count >= 1; } }, 5000);
                     lock (opener.Replies)
@@ -431,16 +428,19 @@ namespace SharedMemoryTests
             // The request's own task, which a subclass can see, completes with one shared response
             var owner = Own(new RequestProbe(name, Capacity));
 
-            using (var cancel = new CancellationTokenSource(100))
+            using (var cancel = new CancellationTokenSource())
             {
                 var timedOut = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 50);
                 var notAwaited = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 0);
-                var cancelled = owner.RemoteRequest(new byte[] { 1 }, timeoutMs: 10000, cancellationToken: cancel.Token);
+                var pending = owner.RemoteRequestAsync(new byte[] { 1 }, timeoutMs: 10000, cancellationToken: cancel.Token);
+                var waits = !pending.IsCompleted;
+                cancel.Cancel();
+                var cancelled = pending.Result;
                 var ready = owner.Ready.Select(task => task.Wait(1000) ? task.Result : null).ToList();
 
                 Assert.AreEqual(
-                    "the calls: TimedOut, NotAwaited, Cancelled; the tasks: Failed, success False, data null, one response True",
-                    $"the calls: {timedOut.Status}, {notAwaited.Status}, {cancelled.Status}; " +
+                    "the calls: TimedOut, NotAwaited, Cancelled while it waited True; the tasks: Failed, success False, data null, one response True",
+                    $"the calls: {timedOut.Status}, {notAwaited.Status}, {cancelled.Status} while it waited {waits}; " +
                     $"the tasks: {Describe(ready[0])}, one response {ready.Count == 3 && ready.All(response => ReferenceEquals(response, ready[0]))}");
             }
         }
@@ -872,17 +872,24 @@ namespace SharedMemoryTests
 
             public List<string> Replies { get; } = new List<string>();
 
-            int replying;
-
-            public int Replying { get { return Volatile.Read(ref replying); } }
+            // Whether a send is under way, past its first look at whether the channel is open: it has the send lock
+            public bool IsSending
+            {
+                get
+                {
+                    var sendLock = typeof(RpcBuffer).GetField("lock_sendQ", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(this);
+                    if (!Monitor.TryEnter(sendLock))
+                    {
+                        return true;
+                    }
+                    Monitor.Exit(sendLock);
+                    return false;
+                }
+            }
 
 #pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
-                if (msgType != MessageType.RpcRequest)
-                {
-                    Interlocked.Increment(ref replying);
-                }
                 var sent = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
                 if (msgType != MessageType.RpcRequest)
                 {
