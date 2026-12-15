@@ -257,13 +257,28 @@ namespace SharedMemory
     /// </remarks>
     public readonly ref struct CircularBufferWriteBatch
     {
+        private readonly CircularBuffer _buffer;
+        private readonly int _first;
+        private readonly int _count;
+        private readonly int _stamp;
+        private readonly int _capacity;
+
+        internal CircularBufferWriteBatch(CircularBuffer buffer, int first, int count, int stamp, int capacity)
+        {
+            _buffer = buffer;
+            _first = first;
+            _count = count;
+            _stamp = stamp;
+            _capacity = capacity;
+        }
+
         /// <summary>
         /// How many nodes the batch holds, at least 1: its items are 0 to <see cref="Count"/> - 1. 0 for a batch that was
         /// never made.
         /// </summary>
         public int Count
         {
-            get { throw new NotImplementedException(); }
+            get { return _count; }
         }
 
         /// <summary>
@@ -272,7 +287,7 @@ namespace SharedMemory
         /// </summary>
         public int Capacity
         {
-            get { throw new NotImplementedException(); }
+            get { return _capacity; }
         }
 
         /// <summary>
@@ -284,7 +299,9 @@ namespace SharedMemory
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
         public IntPtr GetPointer(int index)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            return _buffer.BatchPointer(_first, _count, _stamp, index);
         }
 
 #if SPANS
@@ -297,7 +314,9 @@ namespace SharedMemory
         /// <remarks>A span taken before the batch is finished must not be used after it.</remarks>
         public Span<byte> GetSpan(int index)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            return _buffer.WriteBatchSpan(_first, _count, _stamp, index);
         }
 #endif
 
@@ -313,7 +332,9 @@ namespace SharedMemory
         /// -or- <paramref name="length"/> is below 0 or over <see cref="Capacity"/>.</exception>
         public void SetLength(int index, int length)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            _buffer.SetBatchLength(_first, _count, _stamp, index, length);
         }
 
         /// <summary>
@@ -326,7 +347,9 @@ namespace SharedMemory
         /// list.</exception>
         public void Commit()
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            _buffer.CommitBatch(_first, _count, _stamp);
         }
 
         /// <summary>
@@ -339,7 +362,8 @@ namespace SharedMemory
         /// node list.</exception>
         public void Abort()
         {
-            throw new NotImplementedException();
+            if (_buffer != null)
+                _buffer.AbortBatch(_first, _count, _stamp);
         }
 
         /// <summary>
@@ -349,7 +373,7 @@ namespace SharedMemory
         /// node list.</exception>
         public void Dispose()
         {
-            throw new NotImplementedException();
+            Abort();
         }
     }
 
@@ -372,13 +396,26 @@ namespace SharedMemory
     /// </remarks>
     public readonly ref struct CircularBufferReadBatch
     {
+        private readonly CircularBuffer _buffer;
+        private readonly int _first;
+        private readonly int _count;
+        private readonly int _stamp;
+
+        internal CircularBufferReadBatch(CircularBuffer buffer, int first, int count, int stamp)
+        {
+            _buffer = buffer;
+            _first = first;
+            _count = count;
+            _stamp = stamp;
+        }
+
         /// <summary>
         /// How many items the batch holds, at least 1: its items are 0 to <see cref="Count"/> - 1, in the order they were
         /// written. 0 for a batch that was never made.
         /// </summary>
         public int Count
         {
-            get { throw new NotImplementedException(); }
+            get { return _count; }
         }
 
         /// <summary>
@@ -390,7 +427,9 @@ namespace SharedMemory
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
         public int GetLength(int index)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            return _buffer.BatchLength(_first, _count, _stamp, index);
         }
 
         /// <summary>
@@ -402,7 +441,9 @@ namespace SharedMemory
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is below 0, or <see cref="Count"/> or more.</exception>
         public IntPtr GetPointer(int index)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            return _buffer.BatchPointer(_first, _count, _stamp, index);
         }
 
 #if SPANS
@@ -415,7 +456,9 @@ namespace SharedMemory
         /// <remarks>A span taken before the batch is released must not be used after it.</remarks>
         public ReadOnlySpan<byte> GetSpan(int index)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            return _buffer.ReadBatchSpan(_first, _count, _stamp, index);
         }
 #endif
 
@@ -428,7 +471,8 @@ namespace SharedMemory
         /// node list.</exception>
         public void Release()
         {
-            throw new NotImplementedException();
+            if (_buffer != null)
+                _buffer.ReleaseBatch(_first, _count, _stamp);
         }
 
         /// <summary>
@@ -438,7 +482,7 @@ namespace SharedMemory
         /// node list.</exception>
         public void Dispose()
         {
-            throw new NotImplementedException();
+            Release();
         }
     }
 }
