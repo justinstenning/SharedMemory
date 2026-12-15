@@ -520,6 +520,68 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void Cancel_WhileTheReplyWaits_HoldsTheReplyBack()
+        {
+            // By what the reply waits for when the cancel arrives, and what the reply is
+            var outcomes = new List<string>();
+            foreach (var waitsFor in new[] { "room", "another send" })
+            foreach (var reply in new[] { "response", "error", "error with detail" })
+            {
+                var channel = name + "-" + waitsFor.Replace(' ', '-') + "-" + reply.Replace(' ', '-');
+                var token = CancellationToken.None;
+                int started = 0;
+                var owner = Own(new RpcBuffer(channel, (Func<ulong, byte[], CancellationToken, byte[]>)((id, payload, t) =>
+                {
+                    token = t;
+                    Volatile.Write(ref started, 1);
+                    if (reply != "response")
+                    {
+                        throw new InvalidOperationException("boom");
+                    }
+                    return new byte[] { 1 };
+                }), Options(errorDetail: reply == "error with detail" ? RpcErrorDetail.Message : RpcErrorDetail.None)));
+                var toOwner = Own(new CircularBuffer(channel + "_Owner_SharedMemory_MMF"));
+                var fromOwner = Own(new CircularBuffer(channel + "_Opener_SharedMemory_MMF"));
+
+                // The ring is full, and in half of the rows a post that waits for room has the send lock
+                Fill(fromOwner);
+                Task<bool> post = null;
+                if (waitsFor == "another send")
+                {
+                    post = Task.Factory.StartNew(() => owner.Post(new byte[] { 2 }, 20000), TaskCreationOptions.LongRunning);
+                    Thread.Sleep(100);
+                }
+                WritePacket(toOwner, Packet(MessageType.RpcRequest, 5, 0, new byte[] { 1 }, 1, 1));
+                var handled = WaitUntil(() => Volatile.Read(ref started) == 1 && owner.Statistics.RunningHandlers == 0, 5000);
+                Thread.Sleep(50);
+
+                WritePacket(toOwner, CancelPacket(6, 5));
+                var cancelled = WaitUntil(() => token.IsCancellationRequested, 5000);
+                if (post == null)
+                {
+                    // The reply looks for the cancel every 50 ms, and would wait for room for 1 s
+                    WaitUntil(() => owner.CancellableHandlers == 0, 500);
+                }
+
+                int replies = 0;
+                while (TryReadPacket(fromOwner, 300, out PacketHeader packet))
+                {
+                    replies += packet.ResponseId == 5 ? 1 : 0;
+                }
+                outcomes.Add($"{waitsFor}, {reply}: handled {handled}, cancelled {cancelled}, replies {replies}, the post sent {post?.Result ?? true}");
+            }
+
+            Assert.AreEqual(
+                "room, response: handled True, cancelled True, replies 0, the post sent True\n" +
+                "room, error: handled True, cancelled True, replies 0, the post sent True\n" +
+                "room, error with detail: handled True, cancelled True, replies 0, the post sent True\n" +
+                "another send, response: handled True, cancelled True, replies 0, the post sent True\n" +
+                "another send, error: handled True, cancelled True, replies 0, the post sent True\n" +
+                "another send, error with detail: handled True, cancelled True, replies 0, the post sent True",
+                string.Join("\n", outcomes));
+        }
+
+        [TestMethod]
         public void Cancel_OfAQueuedRequest_SkipsItsHandler()
         {
             var handled = new List<byte>();

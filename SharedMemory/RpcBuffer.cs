@@ -1801,7 +1801,7 @@ namespace SharedMemory
             var sent = RpcResponseStatus.Failed;
             try
             {
-                sent = WriteMessage(msgType, 0, 0, msgId, payload, responseMsgId, timeout, sending);
+                sent = WriteMessage(msgType, 0, 0, msgId, payload, responseMsgId, timeout, sending, msgType == MessageType.RpcRequest ? null : request.Cancellation);
                 success = sent == RpcResponseStatus.Ok;
             }
             finally
@@ -1973,7 +1973,7 @@ namespace SharedMemory
 
         // Sends a message: writes its packets, counts it if they were all written, and tells the program's MessageSent. Every
         // message this end sends passes here once, whatever sends it. Returns what WritePackets does
-        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        RpcResponseStatus WriteMessage(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending, HandlerCancellation cancellation = null)
         {
             // Given up before the write is tried, so MessageSent is not told of it
             if (Disposed || WriteBuffer?.ShuttingDown != false)
@@ -1985,7 +1985,7 @@ namespace SharedMemory
             var isPost = (hints & RpcPacketHeader.NoReply) != 0;
             try
             {
-                sent = WritePackets(msgType, flags, hints, msgId, msg, responseMsgId, timeout, sending);
+                sent = WritePackets(msgType, flags, hints, msgId, msg, responseMsgId, timeout, sending, cancellation);
                 if (sent == RpcResponseStatus.Ok)
                 {
                     Statistics.MessageSent(msgType, msg?.Length ?? 0);
@@ -2015,9 +2015,10 @@ namespace SharedMemory
         }
 
         // Writes a message's packets. Returns Ok once the whole message is in the channel; TimedOut if the send lock or room
-        // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it. Hints go
+        // for a packet did not come in time; Closed if this instance is disposed or the channel's owner has closed it; Cancelled
+        // if the message is a reply and its request's cancel, which sets cancellation, arrived while the reply waited. Hints go
         // in every packet, after a header that is longer for them; with none, the header is 32 bytes
-        RpcResponseStatus WritePackets(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending)
+        RpcResponseStatus WritePackets(MessageType msgType, ushort flags, int hints, ulong msgId, byte[] msg, ulong responseMsgId, int timeout, long sending, HandlerCancellation cancellation)
         {
             // Dispose sets the property to null, and closes the buffer only under the send lock
             var writeBuffer = WriteBuffer;
@@ -2093,6 +2094,10 @@ namespace SharedMemory
                     {
                         return RpcResponseStatus.Closed;
                     }
+                    if (cancellation != null && cancellation.CallerGone)
+                    {
+                        return RpcResponseStatus.Cancelled;
+                    }
 
                     int left = payloadSize - offset;
                     int packetLength = left > packetRoom ? packetRoom : left;
@@ -2108,8 +2113,8 @@ namespace SharedMemory
 
                     Statistics.StartWaitWrite();
 
-                    // Write at once if there is room; otherwise wait for it in slices, so that a Dispose, or the channel's
-                    // owner closing it, ends the wait
+                    // Write at once if there is room; otherwise wait for it in slices, so that a Dispose, the channel's owner
+                    // closing it, or the cancel of the request that a reply answers, ends the wait
                     var bytes = writeBuffer.Write(writePacket, 0);
                     var waiting = bytes == 0 ? Stopwatch.GetTimestamp() : 0;
                     while (bytes == 0 && !Disposed && !writeBuffer.ShuttingDown)
@@ -2117,7 +2122,7 @@ namespace SharedMemory
                         var wait = waitsForCaller ? RemainingTimeout(timeout, sending) : RemainingTimeout(1000, waiting);
                         var lastSlice = wait >= 0 && wait <= roomWaitSliceMs;
                         bytes = writeBuffer.Write(writePacket, lastSlice ? wait : roomWaitSliceMs);
-                        if (lastSlice)
+                        if (lastSlice || (cancellation != null && cancellation.CallerGone))
                         {
                             break;
                         }
@@ -2126,6 +2131,10 @@ namespace SharedMemory
                     if (bytes == 0)
                     {
                         // No room in time: fail the message rather than send the rest of it with a packet missing
+                        if (cancellation != null && cancellation.CallerGone)
+                        {
+                            return RpcResponseStatus.Cancelled;
+                        }
                         if (!Disposed && !writeBuffer.ShuttingDown)
                         {
                             Statistics.Timeout();
@@ -2736,7 +2745,7 @@ namespace SharedMemory
 
                 if (handled && WantsReply(request, cancellation))
                 {
-                    await SendMessage(MessageType.RpcResponse, CreateMessageRequest(), result, request.MsgId, cancellationToken: cancellationToken)
+                    await SendMessage(MessageType.RpcResponse, CreateReply(cancellation), result, request.MsgId, cancellationToken: cancellationToken)
                         .ConfigureAwait(false);
                 }
             }
@@ -2749,12 +2758,12 @@ namespace SharedMemory
 
                 if (errorDetail == RpcErrorDetail.None)
                 {
-                    await SendMessage(MessageType.ErrorInRpc, CreateMessageRequest(), null, request.MsgId)
+                    await SendMessage(MessageType.ErrorInRpc, CreateReply(cancellation), null, request.MsgId)
                         .ConfigureAwait(false);
                 }
                 else
                 {
-                    SendErrorWithDetail(request.MsgId, ex);
+                    SendErrorWithDetail(request.MsgId, ex, cancellation);
                 }
             }
             finally
@@ -2764,6 +2773,14 @@ namespace SharedMemory
                     RemoveHandlerCancellation(request);
                 }
             }
+        }
+
+        // A response or an error, which is held back if its request's cancel arrives while it waits to be written
+        RpcRequest CreateReply(HandlerCancellation cancellation)
+        {
+            var reply = CreateMessageRequest();
+            reply.Cancellation = cancellation;
+            return reply;
         }
 
         // Whether the sender of a request waits for its response or error: not if it was posted, nor once its cancel has arrived
@@ -2777,10 +2794,10 @@ namespace SharedMemory
         // written directly, as the not-understood reply is, and not through SendMessage, which cannot carry the flag: an
         // override that forwarded the payload in a message of its own would send the text unflagged, and a caller on an
         // earlier version would take it for the response's data
-        void SendErrorWithDetail(ulong msgId, Exception exception)
+        void SendErrorWithDetail(ulong msgId, Exception exception, HandlerCancellation cancellation)
         {
             var text = ErrorText(exception, errorDetail == RpcErrorDetail.Full, msgBufferLength);
-            WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, 0, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp());
+            WriteMessage(MessageType.ErrorInRpc, RpcPacketHeader.ErrorDetail, 0, NextMessageId(), text, msgId, defaultTimeoutMs, Stopwatch.GetTimestamp(), cancellation);
         }
 
         // An exception's text as UTF-8, with no byte-order mark: its type and message, or with full its ToString(). At most
