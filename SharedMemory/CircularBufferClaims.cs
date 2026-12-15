@@ -49,13 +49,26 @@ namespace SharedMemory
     /// </remarks>
     public readonly ref struct CircularBufferWriteClaim
     {
+        private readonly CircularBuffer _buffer;
+        private readonly int _index;
+        private readonly int _stamp;
+        private readonly int _capacity;
+
+        internal CircularBufferWriteClaim(CircularBuffer buffer, int index, int stamp, int capacity)
+        {
+            _buffer = buffer;
+            _index = index;
+            _stamp = stamp;
+            _capacity = capacity;
+        }
+
         /// <summary>
         /// The node's size in bytes, <see cref="CircularBuffer.NodeBufferSize"/>: the most an item can hold. 0 for a claim
         /// that was never made.
         /// </summary>
         public int Capacity
         {
-            get { throw new NotImplementedException(); }
+            get { return _capacity; }
         }
 
         /// <summary>
@@ -64,7 +77,12 @@ namespace SharedMemory
         /// <exception cref="InvalidOperationException">The claim is finished, or was never made.</exception>
         public IntPtr Pointer
         {
-            get { throw new NotImplementedException(); }
+            get
+            {
+                if (_buffer == null)
+                    throw CircularBuffer.ClaimNeverMade();
+                return _buffer.ClaimPointer(_index, _stamp);
+            }
         }
 
 #if SPANS
@@ -75,7 +93,12 @@ namespace SharedMemory
         /// <remarks>A span taken before the claim is finished must not be used after it.</remarks>
         public Span<byte> Span
         {
-            get { throw new NotImplementedException(); }
+            get
+            {
+                if (_buffer == null)
+                    throw CircularBuffer.ClaimNeverMade();
+                return _buffer.ClaimSpan(_index, _stamp, _capacity);
+            }
         }
 #endif
 
@@ -91,7 +114,9 @@ namespace SharedMemory
         /// node list.</exception>
         public void Commit(int length)
         {
-            throw new NotImplementedException();
+            if (_buffer == null)
+                throw CircularBuffer.ClaimNeverMade();
+            _buffer.CommitClaim(_index, _stamp, length);
         }
 
         /// <summary>
@@ -104,7 +129,8 @@ namespace SharedMemory
         /// node list.</exception>
         public void Abort()
         {
-            throw new NotImplementedException();
+            if (_buffer != null)
+                _buffer.AbortClaim(_index, _stamp);
         }
 
         /// <summary>
@@ -114,7 +140,7 @@ namespace SharedMemory
         /// node list.</exception>
         public void Dispose()
         {
-            throw new NotImplementedException();
+            Abort();
         }
     }
 
@@ -137,12 +163,25 @@ namespace SharedMemory
     /// </remarks>
     public readonly ref struct CircularBufferReadClaim
     {
+        private readonly CircularBuffer _buffer;
+        private readonly int _index;
+        private readonly int _stamp;
+        private readonly int _length;
+
+        internal CircularBufferReadClaim(CircularBuffer buffer, int index, int stamp, int length)
+        {
+            _buffer = buffer;
+            _index = index;
+            _stamp = stamp;
+            _length = length;
+        }
+
         /// <summary>
         /// The item's size in bytes, at least 1. 0 for a claim that was never made.
         /// </summary>
         public int Length
         {
-            get { throw new NotImplementedException(); }
+            get { return _length; }
         }
 
         /// <summary>
@@ -151,7 +190,12 @@ namespace SharedMemory
         /// <exception cref="InvalidOperationException">The claim is finished, or was never made.</exception>
         public IntPtr Pointer
         {
-            get { throw new NotImplementedException(); }
+            get
+            {
+                if (_buffer == null)
+                    throw CircularBuffer.ClaimNeverMade();
+                return _buffer.ClaimPointer(_index, _stamp);
+            }
         }
 
 #if SPANS
@@ -162,7 +206,12 @@ namespace SharedMemory
         /// <remarks>A span taken before the claim is released must not be used after it.</remarks>
         public ReadOnlySpan<byte> Span
         {
-            get { throw new NotImplementedException(); }
+            get
+            {
+                if (_buffer == null)
+                    throw CircularBuffer.ClaimNeverMade();
+                return _buffer.ClaimSpan(_index, _stamp, _length);
+            }
         }
 #endif
 
@@ -174,7 +223,8 @@ namespace SharedMemory
         /// node list.</exception>
         public void Release()
         {
-            throw new NotImplementedException();
+            if (_buffer != null)
+                _buffer.ReleaseClaim(_index, _stamp);
         }
 
         /// <summary>
@@ -184,7 +234,7 @@ namespace SharedMemory
         /// node list.</exception>
         public void Dispose()
         {
-            throw new NotImplementedException();
+            Release();
         }
     }
 }

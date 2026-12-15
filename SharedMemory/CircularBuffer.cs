@@ -718,6 +718,10 @@ namespace SharedMemory
             }
 
             _nodeHeader = null;
+#if NET40Plus
+            // No claim is live here, since each holds a lease on the mapping
+            _claimStamps = null;
+#endif
         }
 
         #endregion
@@ -2529,12 +2533,19 @@ namespace SharedMemory
 #if NET40Plus
         #region Claims
 
+        // Which claims are live: one stamp per node, 0 for a node with no live claim. Made by the first claim, and dropped as the
+        // mapping is released. A claim is a value that can be copied, so whether it is live is kept here and not in the claim:
+        // the first finish swaps the node's stamp back to 0, and a later one, through the claim or a copy, finds another stamp.
+        private int[] _claimStamps;
+        // The stamp of the last claim made. A claim's stamp is the next value that is not 0
+        private int _lastClaimStamp;
+
         /// <summary>
         /// For tests: sets the stamp of the last claim made, so that the next claims' stamps follow it.
         /// </summary>
         internal void SetLastClaimStamp(int stamp)
         {
-            throw new NotImplementedException();
+            Interlocked.Exchange(ref _lastClaimStamp, stamp);
         }
 
         /// <summary>
@@ -2579,7 +2590,31 @@ namespace SharedMemory
         /// </remarks>
         public CircularBufferStatus TryClaimForWriting(out CircularBufferWriteClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
         {
-            throw new NotImplementedException();
+            claim = default(CircularBufferWriteClaim);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForWriting)
+                throw ReservesNodesItself("GetNodeForWriting", "TryClaimForWriting", "Write");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index;
+            Reservation reservation;
+            Node* node = TakeNodeForWriting(milliseconds, cancellationToken, out index, out reservation);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no claim to finish: post the node empty
+                if (stamp == 0)
+                    PostAndExit(node, 0);
+            }
+            claim = new CircularBufferWriteClaim(this, index, stamp, NodeBufferSize);
+            return CircularBufferStatus.Ok;
         }
 
         /// <summary>
@@ -2624,7 +2659,160 @@ namespace SharedMemory
         /// </remarks>
         public CircularBufferStatus TryClaimForReading(out CircularBufferReadClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
         {
-            throw new NotImplementedException();
+            claim = default(CircularBufferReadClaim);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForReading)
+                throw ReservesNodesItself("GetNodeForReading", "TryClaimForReading", "Read");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index, amount;
+            Reservation reservation;
+            Node* node = TakeNodeForReading(milliseconds, cancellationToken, AnySize, out index, out reservation, out amount);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no claim to finish: return the node
+                if (stamp == 0)
+                    ReturnAndExit(node);
+            }
+            claim = new CircularBufferReadClaim(this, index, stamp, amount);
+            return CircularBufferStatus.Ok;
+        }
+
+        /// <summary>
+        /// Marks node <paramref name="index"/>, which the caller has reserved and holds a lease for, as a live claim's.
+        /// </summary>
+        /// <returns>The claim's stamp, never 0.</returns>
+        private int StampClaim(int index)
+        {
+            int[] stamps = _claimStamps;
+            if (stamps == null)
+            {
+                // Two first claims agree on one array
+                int[] made = new int[NodeCount];
+                stamps = Interlocked.CompareExchange(ref _claimStamps, made, null) ?? made;
+            }
+
+            int stamp;
+            do
+                stamp = Interlocked.Increment(ref _lastClaimStamp);
+            while (stamp == 0); // 0 is a node with no live claim, so the counter skips it when it wraps
+
+            // The node is this claim's alone, so nothing else writes its stamp until the claim is finished
+            Interlocked.Exchange(ref stamps[index], stamp);
+            return stamp;
+        }
+
+        /// <summary>
+        /// Whether the claim on node <paramref name="index"/> with this stamp is live: made, and not finished.
+        /// </summary>
+        private bool ClaimIsLive(int index, int stamp)
+        {
+            int[] stamps = _claimStamps;
+            return stamp != 0 && stamps != null && index < stamps.Length && Interlocked.CompareExchange(ref stamps[index], stamp, stamp) == stamp;
+        }
+
+        /// <summary>
+        /// Finishes the claim on node <paramref name="index"/> with this stamp, once: the caller then posts or returns the node
+        /// and releases the claim's lease.
+        /// </summary>
+        /// <returns>false if the claim is not live, and there is nothing to do.</returns>
+        private bool EndClaim(int index, int stamp)
+        {
+            int[] stamps = _claimStamps;
+            return stamp != 0 && stamps != null && index < stamps.Length && Interlocked.CompareExchange(ref stamps[index], 0, stamp) == stamp;
+        }
+
+        /// <summary>
+        /// Where a live claim's node's bytes start.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        internal IntPtr ClaimPointer(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            return new IntPtr(BufferStartPtr + NodeBufferPosition(index));
+        }
+
+#if SPANS
+        /// <summary>
+        /// The first <paramref name="length"/> bytes of a live claim's node.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        internal Span<byte> ClaimSpan(int index, int stamp, int length)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            return new Span<byte>(BufferStartPtr + NodeBufferPosition(index), length);
+        }
+#endif
+
+        /// <summary>
+        /// Posts a write claim's node with <paramref name="length"/> bytes, and releases the claim's lease.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is outside 0 to
+        /// <see cref="NodeBufferSize"/>; the claim stays live.</exception>
+        internal void CommitClaim(int index, int stamp, int length)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            if (length < 0 || length > NodeBufferSize)
+                throw CommitLengthOutOfRange(length);
+            Node* node = this[index];
+            if (!EndClaim(index, stamp))
+                throw ClaimFinished();
+            PostAndExit(node, length);
+        }
+
+        /// <summary>
+        /// Posts a write claim's node empty and releases the claim's lease, unless the claim is finished.
+        /// </summary>
+        internal void AbortClaim(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                return;
+            Node* node = this[index];
+            if (EndClaim(index, stamp))
+                PostAndExit(node, 0);
+        }
+
+        /// <summary>
+        /// Returns a read claim's node for writing and releases the claim's lease, unless the claim is finished.
+        /// </summary>
+        internal void ReleaseClaim(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                return;
+            Node* node = this[index];
+            if (EndClaim(index, stamp))
+                ReturnAndExit(node);
+        }
+
+        // The claims' exceptions, built out of line as the Try calls' are
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private InvalidOperationException ClaimFinished()
+        {
+            return new InvalidOperationException(String.Format("This claim on the circular buffer \"{0}\" is finished: it was committed, aborted or released.", Name));
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        internal static InvalidOperationException ClaimNeverMade()
+        {
+            return new InvalidOperationException("This claim was never made: the call that gives a claim did not return Ok.");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private ArgumentOutOfRangeException CommitLengthOutOfRange(int length)
+        {
+            return new ArgumentOutOfRangeException("length", length, String.Format("The length of an item in the circular buffer \"{0}\" must be from 0 to {1}, the size of a node.", Name, NodeBufferSize));
         }
 
         #endregion
