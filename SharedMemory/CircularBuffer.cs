@@ -1370,7 +1370,7 @@ namespace SharedMemory
         /// <param name="startIndex">The index within the buffer to start writing from</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written</returns>
-        /// <remarks>The maximum number of bytes that can be written is the minimum of the length of <paramref name="source"/> and <see cref="NodeBufferSize"/>.</remarks>
+        /// <remarks>The maximum number of bytes that can be written is the minimum of the length of <paramref name="source"/> and <see cref="NodeBufferSize"/>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is negative or greater than the length of <paramref name="source"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
@@ -1407,7 +1407,7 @@ namespace SharedMemory
         /// <param name="startIndex">The index within the buffer to start writing from</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of elements written</returns>
-        /// <remarks>The maximum number of elements that can be written is the minimum of the length of <paramref name="source"/> subtracted by <paramref name="startIndex"/> and <see cref="NodeBufferSize"/> divided by <code>FastStructure.SizeOf&gt;T&lt;()</code>.</remarks>        
+        /// <remarks>The maximum number of elements that can be written is the minimum of the length of <paramref name="source"/> subtracted by <paramref name="startIndex"/> and <see cref="NodeBufferSize"/> divided by <code>FastStructure.SizeOf&gt;T&lt;()</code>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>        
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is negative or greater than the length of <paramref name="source"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
@@ -1448,6 +1448,7 @@ namespace SharedMemory
         /// <param name="source">The structure to be written</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written - larger than 0 if successful</returns>
+        /// <remarks>What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentOutOfRangeException">If the size of the <typeparamref name="T"/> structure is larger than <see cref="NodeBufferSize"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite{T}(ref T, TimeSpan, CancellationToken)"/>
@@ -1485,7 +1486,7 @@ namespace SharedMemory
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available (default 1000ms)</param>
         /// <param name="length">The number of bytes to attempt to write</param>
         /// <returns>The number of bytes written</returns>
-        /// <remarks>The maximum number of bytes that can be written is the minimum of <paramref name="length"/> and <see cref="NodeBufferSize"/>.</remarks>        
+        /// <remarks>The maximum number of bytes that can be written is the minimum of <paramref name="length"/> and <see cref="NodeBufferSize"/>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>        
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite(IntPtr, int, TimeSpan, CancellationToken)"/>
@@ -1521,7 +1522,7 @@ namespace SharedMemory
         /// The provided function should return the number of bytes written.</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written: what <paramref name="writeFunc"/> returned, limited to 0 to <see cref="NodeBufferSize"/></returns>
-        /// <remarks>The pointer stays valid until <paramref name="writeFunc"/> returns, even if the buffer is closed meanwhile.</remarks>
+        /// <remarks>The pointer stays valid until <paramref name="writeFunc"/> returns, even if the buffer is closed meanwhile. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="writeFunc"/> is null.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite(Func{IntPtr, int, int}, out int, TimeSpan, CancellationToken)"/>
@@ -1610,7 +1611,8 @@ namespace SharedMemory
         /// the wait: 10 ms, or a tick of the system timer where that is longer (about 15.6 ms on Windows by default). Once the call
         /// has a node, it writes the item and returns <see cref="CircularBufferStatus.Ok"/>, whatever the token does meanwhile.
         /// After the owner has shut down, a write that finds a free node still writes, as <see cref="Write{T}(T[], int, int)"/>
-        /// does.</remarks>
+        /// does. What the call does when no node is free follows this instance's
+        /// <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         public CircularBufferStatus TryWrite<T>(T[] source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
             where T : struct
         {
@@ -2518,8 +2520,8 @@ namespace SharedMemory
         /// and the next item's length when the item holds at least one whole element. An item shorter than one element holds
         /// none, so it fits any destination, an empty one included: the call returns <see cref="CircularBufferStatus.Ok"/> with a
         /// length of 0 and takes the item.</para>
-        /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which a buffer with one
-        /// reader never meets: with more than one reader, a call that has looked at the next item and is paused before it takes it,
+        /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which needs a second
+        /// reader, or a writer with <see cref="CircularBufferFullMode.DropOldest"/>, which takes items as a reader does: a call that has looked at the next item and is paused before it takes it,
         /// while the other readers and the writers go all the way round the buffer, takes the item that is then in that node. If
         /// that item does not fit, the call copies the elements that do, returns <see cref="CircularBufferStatus.TooSmall"/> with
         /// the item's length, and the rest of the item is lost, as with <see cref="Read{T}(T[], int, int)"/>.</para>
@@ -2962,8 +2964,8 @@ namespace SharedMemory
         /// returns at once meanwhile, the node's bytes stay valid, and <see cref="CircularBufferWriteClaim.Commit"/> still makes
         /// the item available to the other instances. A claim that is never finished keeps the memory mapped for the life of the
         /// process.</para>
-        /// <para>A claim meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
-        /// does: a call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// <para>A claim meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
         /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A write claim may then
         /// hold a node while the buffer is full, one a reader may still be reading. If two live claims are given the same node
         /// this way, the first is no longer live: its <see cref="CircularBufferWriteClaim.Commit"/> throws
@@ -3032,8 +3034,8 @@ namespace SharedMemory
         /// <para>A claim keeps the buffer's memory mapped until it is released. <see cref="SharedBuffer.Close"/> on this instance
         /// returns at once meanwhile, and the item's bytes stay readable. A claim that is never released keeps the memory mapped
         /// for the life of the process.</para>
-        /// <para>A claim meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
-        /// does: a call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// <para>A claim meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
         /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A read claim may then
         /// hold a node that no writer has finished, and gives what the node holds. If two live claims are given the same node
         /// this way, the first is no longer live: its <see cref="CircularBufferReadClaim.Release"/> does nothing, and this
@@ -3215,8 +3217,8 @@ namespace SharedMemory
         /// <see cref="TryClaimForWriting(out CircularBufferWriteClaim, TimeSpan, CancellationToken)"/>, whose remarks on
         /// <see cref="SharedBuffer.Close"/> and on an aborted claim hold for a batch too. An item that is never given a length
         /// is left empty, and readers skip it.</para>
-        /// <para>A batch meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
-        /// does: a call that has looked at the buffer and is paused before it takes its nodes, while the others go exactly once
+        /// <para>A batch meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its nodes, while the others go exactly once
         /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. Where a single call then
         /// holds one node it should not, a batch may hold up to <paramref name="maxCount"/>.</para>
         /// </remarks>
@@ -3288,8 +3290,8 @@ namespace SharedMemory
         /// <see cref="CircularBufferReadBatch.Dispose"/>. Until then its nodes are the batch's, as a node is a claim's: see
         /// <see cref="TryClaimForReading(out CircularBufferReadClaim, TimeSpan, CancellationToken)"/>, whose remarks on
         /// <see cref="SharedBuffer.Close"/> hold for a batch too. The items cannot be put back for another reader.</para>
-        /// <para>A batch meets the one race the buffer's other calls meet, which a buffer with one writer and one reader never
-        /// does: a call that has looked at the buffer and is paused before it takes its items, while the others go exactly once
+        /// <para>A batch meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its items, while the others go exactly once
         /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. A batch may then hold up
         /// to <paramref name="maxCount"/> nodes that no writer has finished, and gives what each holds, which can be nothing:
         /// <see cref="CircularBufferReadBatch.GetLength"/> is then 0.</para>
