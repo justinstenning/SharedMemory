@@ -169,7 +169,10 @@ namespace SharedMemoryTests
         public static DateTime LastWriteStarted(RpcBuffer rpc)
         {
             var started = typeof(RpcStatistics).GetProperty("StartWaitWriteTimestamp", BindingFlags.Instance | BindingFlags.NonPublic);
-            return (DateTime)started.GetValue(rpc.Statistics, null);
+            var last = (DateTime)started.GetValue(rpc.Statistics, null);
+            // The clock can stand still for 16 ms on .NET Framework. Let it move, so that the next send shows another time
+            WaitUntil(() => DateTime.UtcNow != last, 1000);
+            return last;
         }
 
         /// <summary>
