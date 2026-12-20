@@ -183,6 +183,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="i"></param>
         /// <returns></returns>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* this[int i]
         {
             get
@@ -816,6 +818,8 @@ namespace SharedMemory
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <remarks>The node is valid until the buffer is closed: a subclass that writes to it itself must post it before Close is called, on
         /// this thread or another.</remarks>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* GetNodeForWriting(int timeout)
         {
             // The caller holds no lease on the mapping, as before
@@ -1294,6 +1298,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="node">An unsafe pointer to the node to return</param>
         /// <exception cref="InvalidOperationException">An index in the node header is outside the node list.</exception>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual void PostNode(Node* node)
         {
             // Set the write flag for this node (the node is reserved so no need for locks). The exchange is a full fence: the node's
@@ -2015,6 +2021,8 @@ namespace SharedMemory
         /// <remarks>An empty node, from a write that failed or wrote nothing, is never returned: it is returned for writing unread, and the
         /// call goes on to the next node. The node is valid until the buffer is closed: a subclass that reads it itself must return it before
         /// Close is called, on this thread or another.</remarks>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* GetNodeForReading(int timeout)
         {
             // The caller holds no lease on the mapping, as before
@@ -2254,6 +2262,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="node">An unsafe pointer to the node to be returned</param>
         /// <exception cref="InvalidOperationException">An index in the node header is outside the node list.</exception>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual void ReturnNode(Node* node)
         {
             // Keep it clean and reset AmountWritten to prepare it for next Write, while the node is still this reader's: once the flag

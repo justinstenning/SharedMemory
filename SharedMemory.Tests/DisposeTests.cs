@@ -538,7 +538,7 @@ namespace SharedMemoryTests
             Assert.ThrowsExactly<FileNotFoundException>(() => new CircularBuffer(name).Dispose(), "The owner's memory was still mapped.");
         }
 
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         class ClosingRing : CircularBuffer
         {
             public bool CloseOnReserve;
@@ -561,7 +561,7 @@ namespace SharedMemoryTests
                 return node;
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore CS0618, CS0672
 
 #pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         class OwnWritesRing : CircularBuffer
@@ -581,7 +581,7 @@ namespace SharedMemoryTests
         }
 #pragma warning restore CS0618
 
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         class OverridingRing : OwnWritesRing
         {
             public int Reservations;
@@ -600,7 +600,7 @@ namespace SharedMemoryTests
                 return base.GetNodeForReading(timeout);
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore CS0618, CS0672
 
         #endregion
 

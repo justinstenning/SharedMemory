@@ -31,7 +31,7 @@ namespace SharedMemoryTests
         static readonly TimeSpan Infinite = TimeSpan.FromMilliseconds(-1);
 
         // Rings whose subclass reserves nodes itself
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         internal unsafe class WriteReservingRing : CircularBuffer
         {
             public int Reservations;
@@ -44,9 +44,9 @@ namespace SharedMemoryTests
                 return base.GetNodeForWriting(timeout);
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore CS0618, CS0672
 
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         internal unsafe class ReadReservingRing : CircularBuffer
         {
             public int Reservations;
@@ -59,7 +59,7 @@ namespace SharedMemoryTests
                 return base.GetNodeForReading(timeout);
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore CS0618, CS0672
 
         // A ring that can be opened again after Close
         class ReopenableRing : CircularBuffer

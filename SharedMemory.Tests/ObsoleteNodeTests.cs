@@ -8,7 +8,7 @@ using SharedMemory;
 namespace SharedMemoryTests
 {
     /// <summary>
-    /// <c>CircularBuffer.Node</c> and its fields are obsolete: still there for existing subclasses, hidden from IntelliSense,
+    /// <c>CircularBuffer.Node</c>, its fields and the protected members that use it are obsolete: still there for existing subclasses, hidden from IntelliSense,
     /// and each with a message that names what replaces it. Against every library build.
     /// </summary>
     [TestClass]
@@ -46,8 +46,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// The protected members that take or return a node carry no mark of their own: a subclass is warned where it names
-        /// <c>Node</c>, and only there.
+        /// The five protected members that take or return a node are obsolete too, with the same message and hidden from
+        /// IntelliSense, so a subclass that calls or overrides one is warned even where it never names <c>Node</c>.
         /// </summary>
         [TestMethod]
         [DataRow("Item")]
@@ -55,11 +55,25 @@ namespace SharedMemoryTests
         [DataRow("PostNode")]
         [DataRow("GetNodeForReading")]
         [DataRow("ReturnNode")]
-        public void ProtectedNodeMember_IsNotObsolete(string name)
+        public void ProtectedNodeMember_IsObsolete(string name)
         {
             MemberInfo member = typeof(CircularBuffer).GetMember(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly).Single();
-            Assert.AreEqual(0, member.GetCustomAttributes(typeof(ObsoleteAttribute), false).Length, name + " is marked obsolete");
-            Assert.AreEqual(0, member.GetCustomAttributes(typeof(EditorBrowsableAttribute), false).Length, name + " is hidden from IntelliSense");
+
+            var obsolete = (ObsoleteAttribute)member.GetCustomAttributes(typeof(ObsoleteAttribute), false).SingleOrDefault();
+            Assert.IsNotNull(obsolete, name + " is marked obsolete");
+            Assert.IsFalse(obsolete.IsError, name + " warns, and still compiles");
+#if LIBRARY_NET35
+            StringAssert.Contains(obsolete.Message, "Write(Func<IntPtr, int>, int)", name);
+            StringAssert.Contains(obsolete.Message, "Read(Func<IntPtr, int>, int)", name);
+#else
+            StringAssert.Contains(obsolete.Message, "TryClaimForWriting", name);
+            StringAssert.Contains(obsolete.Message, "TryClaimForReading", name);
+#endif
+            StringAssert.Contains(obsolete.Message, "removed in 3.0", name);
+
+            var browsable = (EditorBrowsableAttribute)member.GetCustomAttributes(typeof(EditorBrowsableAttribute), false).SingleOrDefault();
+            Assert.IsNotNull(browsable, name + " is hidden from IntelliSense");
+            Assert.AreEqual(EditorBrowsableState.Never, browsable.State, name);
         }
     }
 }

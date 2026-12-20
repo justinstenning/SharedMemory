@@ -32,7 +32,7 @@ namespace SharedMemoryTests
         static readonly TimeSpan LongTimeout = TimeSpan.FromSeconds(5);
 
         // A ring whose subclass counts the nodes posted and returned through it
-#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         unsafe class CountingRing : CircularBuffer
         {
             public readonly List<int> Posted = new List<int>();
@@ -52,7 +52,7 @@ namespace SharedMemoryTests
                 base.ReturnNode(node);
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore CS0618, CS0672
 
         #region Helpers
 
