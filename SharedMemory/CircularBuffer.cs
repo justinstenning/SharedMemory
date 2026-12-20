@@ -966,7 +966,13 @@ namespace SharedMemory
                 }
 
                 // Move the pointer one forward
-                Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // WriteEnd moved on between its read and the flag's swap, so the flag was not for that pass: it is the node's
+                    // next post, made before WriteEnd came round to it. Give it back, or WriteEnd would stop there for good
+                    Interlocked.Exchange(ref node->DoneWrite, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                 // Signal the "data exists" event if read threads are waiting
@@ -1878,7 +1884,12 @@ namespace SharedMemory
                 }
 
                 // Move the pointer forward one node
-                Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // As in PostNode: the flag was the node's next return, made before ReadEnd came round to it
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                // If a writer thread is waiting on "node available" signal the event
