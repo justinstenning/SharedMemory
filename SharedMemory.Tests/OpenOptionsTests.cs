@@ -114,7 +114,7 @@ namespace SharedMemoryTests
             string missing = Guid.NewGuid().ToString();
             var watch = Stopwatch.StartNew();
             Assert.ThrowsExactly<FileNotFoundException>(() => Subclass.Make(baseClass, missing, false, options).Dispose());
-            Assert.IsTrue(watch.ElapsedMilliseconds < 500, baseClass + ": a new opener with the changed timeout of zero gave up after " + watch.ElapsedMilliseconds + " ms");
+            TimeBound.Below(watch.ElapsedMilliseconds, 500, baseClass + ": a new opener with the changed timeout of zero gave up after " + watch.ElapsedMilliseconds + " ms");
         }
 
         /// <summary>
@@ -254,7 +254,8 @@ namespace SharedMemoryTests
             Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, missing, Options(kind)).Dispose(), "warming up");
             long ms = Elapsed(() => Assert.ThrowsExactly<FileNotFoundException>(() => OpenToday(kind, missing).Dispose()));
             long msWithOptions = Elapsed(() => Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, missing, Options(kind)).Dispose()));
-            Assert.IsTrue(ms < 50 && msWithOptions < 50, kind + ": an open of a missing name took " + ms + " ms today, and " + msWithOptions + " ms with default options");
+            TimeBound.Below(ms, 50, kind + ": an open of a missing name took " + ms + " ms today, and " + msWithOptions + " ms with default options");
+            TimeBound.Below(msWithOptions, 50, kind + ": an open of a missing name took " + ms + " ms today, and " + msWithOptions + " ms with default options");
 
             name = Guid.NewGuid().ToString();
             using (CreateToday(kind, name))
@@ -267,7 +268,8 @@ namespace SharedMemoryTests
                     StringAssert.Contains(e.Message, name);
                     StringAssert.Contains(e.Message, "is not ready");
                     StringAssert.Contains(e.Message, "after waiting 1 s");
-                    Assert.IsTrue(ms >= 1000 && ms <= 1500, kind + (options ? ", with default options" : ", today's constructor") + ": gave up after " + ms + " ms");
+                    Assert.IsTrue(ms >= 1000, kind + (options ? ", with default options" : ", today's constructor") + ": gave up after " + ms + " ms");
+                    TimeBound.AtMost(ms, 1500, kind + (options ? ", with default options" : ", today's constructor") + ": gave up after " + ms + " ms");
                 }
             }
         }
@@ -374,7 +376,8 @@ namespace SharedMemoryTests
 
             string missing = Guid.NewGuid().ToString();
             long ms = Elapsed(() => Assert.ThrowsExactly<FileNotFoundException>(() => Subclass.Make(baseClass, missing, false, options).Dispose()));
-            Assert.IsTrue(ms >= 200 && ms <= 400, baseClass + ": an opener of a missing name with 200 ms gave up after " + ms + " ms");
+            Assert.IsTrue(ms >= 200, baseClass + ": an opener of a missing name with 200 ms gave up after " + ms + " ms");
+            TimeBound.AtMost(ms, 400, baseClass + ": an opener of a missing name with 200 ms gave up after " + ms + " ms");
             CollectionAssert.AreEqual(new string[0], Left(missing), baseClass + ": what is left under the missing name");
         }
 
@@ -415,7 +418,7 @@ namespace SharedMemoryTests
 
                     Assert.IsTrue(SpinWait.SpinUntil(() => opening.IsCompleted, 5000), kind + ": the opener did not return.");
                     Assert.AreEqual(TaskStatus.RanToCompletion, opening.Status, kind + ": the opener should have opened, but " + Describe(opening));
-                    Assert.IsTrue(openedAt - createdAt <= 250, kind + ": the opener opened " + (openedAt - createdAt) + " ms after the creator returned, at " + createdAt + " ms");
+                    TimeBound.AtMost(openedAt - createdAt, 250, kind + ": the opener opened " + (openedAt - createdAt) + " ms after the creator returned, at " + createdAt + " ms");
                     Assert.AreEqual(KindSize(kind), opening.Result.BufferSize, kind + ": the opener's BufferSize");
                     Assert.IsFalse(opening.Result.IsOwnerOfSharedMemory || opening.Result.CreatedSharedMemory, kind + ": the opener's IsOwnerOfSharedMemory and CreatedSharedMemory");
                 }
@@ -444,7 +447,8 @@ namespace SharedMemoryTests
             FileNotFoundException e = null;
             long ms = Elapsed(() => e = Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, name, options).Dispose()));
 
-            Assert.IsTrue(ms >= 500 && ms <= 700, kind + ": gave up after " + ms + " ms");
+            Assert.IsTrue(ms >= 500, kind + ": gave up after " + ms + " ms");
+            TimeBound.AtMost(ms, 700, kind + ": gave up after " + ms + " ms");
             StringAssert.Contains(e.Message, "\"" + name + "\"");
             StringAssert.Contains(e.Message, "after waiting 500 ms");
             CollectionAssert.AreEqual(new string[0], Left(name), kind + ": what is left under the name");
@@ -470,7 +474,7 @@ namespace SharedMemoryTests
             for (int attempt = 1; attempt <= 3 && ms >= 50; attempt++)
                 ms = Math.Min(ms, Elapsed(() => e = Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, name, options).Dispose())));
 
-            Assert.IsTrue(ms < 50, kind + ": gave up after " + ms + " ms at best in three opens");
+            TimeBound.Below(ms, 50, kind + ": gave up after " + ms + " ms at best in three opens");
             StringAssert.Contains(e.Message, "\"" + name + "\"");
             StringAssert.Contains(e.Message, "after waiting 0 ms");
         }
@@ -499,7 +503,8 @@ namespace SharedMemoryTests
                 StringAssert.Contains(e.Message, "\"" + name + "\"");
                 StringAssert.Contains(e.Message, "is not ready");
                 StringAssert.Contains(e.Message, "after waiting 300 ms");
-                Assert.IsTrue(ms >= 300 && ms <= 500, kind + ": gave up after " + ms + " ms");
+                Assert.IsTrue(ms >= 300, kind + ": gave up after " + ms + " ms");
+                TimeBound.AtMost(ms, 500, kind + ": gave up after " + ms + " ms");
             }
         }
 
@@ -540,7 +545,13 @@ namespace SharedMemoryTests
                 StringAssert.Contains(e.Message, "\"" + name + "\"");
                 StringAssert.Contains(e.Message, "is not ready");
                 StringAssert.Contains(e.Message, "after waiting " + timeout + " ms");
-                Assert.IsTrue(timeout == 0 ? ms < 100 : ms >= 300 && ms <= 500, kind + ", " + how + ": gave up after " + ms + " ms");
+                if (timeout == 0)
+                    TimeBound.Below(ms, 100, kind + ", " + how + ": gave up after " + ms + " ms");
+                else
+                {
+                    Assert.IsTrue(ms >= 300, kind + ", " + how + ": gave up after " + ms + " ms");
+                    TimeBound.AtMost(ms, 500, kind + ", " + how + ": gave up after " + ms + " ms");
+                }
                 CollectionAssert.AreEqual(before, Words(name), kind + ", " + how + ": the buffer's header changed.");
                 CollectionAssert.AreEquivalent(left, Left(name), kind + ", " + how + ": what is under the name changed.");
             }
@@ -584,7 +595,8 @@ namespace SharedMemoryTests
 
                 StringAssert.Contains(e.Message, "is not ready");
                 StringAssert.Contains(e.Message, "after waiting 200 ms");
-                Assert.IsTrue(ms >= 200 && ms <= 400, waitFor + ": gave up after " + ms + " ms: " + e.Message);
+                Assert.IsTrue(ms >= 200, waitFor + ": gave up after " + ms + " ms: " + e.Message);
+                TimeBound.AtMost(ms, 400, waitFor + ": gave up after " + ms + " ms: " + e.Message);
             }
         }
 
@@ -755,7 +767,7 @@ namespace SharedMemoryTests
 
             long ms = Elapsed(() => Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, name, Options(kind)).Dispose()));
 
-            Assert.IsTrue(ms < 500, kind + ": the open gave up after " + ms + " ms");
+            TimeBound.Below(ms, 500, kind + ": the open gave up after " + ms + " ms");
             Assert.IsFalse(File.Exists(path), kind + ": the abandoned file after the open");
             CollectionAssert.AreEqual(new string[0], Left(name), kind + ": what is left under the name");
         }
@@ -1017,7 +1029,7 @@ namespace SharedMemoryTests
                     var e = opening.Exception.InnerException as OperationCanceledException;
                     Assert.IsNotNull(e, kind + ": the opener threw " + opening.Exception.InnerException);
                     Assert.AreEqual(cancel.Token, e.CancellationToken, kind + ": the exception's token");
-                    Assert.IsTrue(failedAt - cancelledAt <= 50, kind + ": the opener threw " + (failedAt - cancelledAt) + " ms after the cancel");
+                    TimeBound.AtMost(failedAt - cancelledAt, 50, kind + ": the opener threw " + (failedAt - cancelledAt) + " ms after the cancel");
                     if (creator == null)
                         CollectionAssert.AreEqual(new string[0], Left(name), kind + ": what is left under the name");
                     else

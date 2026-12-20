@@ -436,7 +436,7 @@ namespace SharedMemoryTests
 
         static void AssertAtOnce(long ms, InvalidOperationException e)
         {
-            Assert.IsTrue(ms <= 100, "Refused after " + ms + " ms, not at once: " + e.Message);
+            TimeBound.AtMost(ms, 100, "Refused after " + ms + " ms, not at once: " + e.Message);
         }
 
         internal static void AssertMarker(int expected, int actual, string what)

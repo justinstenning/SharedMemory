@@ -224,7 +224,7 @@ namespace SharedMemoryTests
 
                 Console.WriteLine("TryWrite(5 s) to a full ring after the owner closed returned {0} after {1} ms", status, timer.ElapsedMilliseconds);
                 Assert.AreEqual(CircularBufferStatus.Closed, status);
-                Assert.IsTrue(timer.ElapsedMilliseconds < SoonLimit, "TryWrite(5 s) took " + timer.ElapsedMilliseconds + " ms");
+                TimeBound.Below(timer.ElapsedMilliseconds, SoonLimit, "TryWrite(5 s) took " + timer.ElapsedMilliseconds + " ms");
             }
         }
 
@@ -324,7 +324,7 @@ namespace SharedMemoryTests
                 StringAssert.Contains(thrown.Message, "holds " + NodeSize, call + ": the node's size");
                 StringAssert.Contains(thrown.Message, name, call + ": the buffer's name");
                 Assert.AreEqual(call == "T" ? "T" : call == "IntPtr" ? "length" : "source", thrown.ParamName, call);
-                Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, call + ": it should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
+                TimeBound.Below(timer.ElapsedMilliseconds, PromptLimit, call + ": it should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
                 CollectionAssert.AreEqual(before, owner.Metadata(), call + ": the ring's metadata changed");
                 using (var cancelled = new CancellationTokenSource())
                 {
@@ -464,7 +464,7 @@ namespace SharedMemoryTests
                 Console.WriteLine("TryRead(5 s) of the empty ring after the owner closed returned {0} after {1} ms", status, timer.ElapsedMilliseconds);
                 Assert.AreEqual(CircularBufferStatus.Closed, status);
                 Assert.AreEqual(0, length);
-                Assert.IsTrue(timer.ElapsedMilliseconds < SoonLimit, "TryRead(5 s) took " + timer.ElapsedMilliseconds + " ms");
+                TimeBound.Below(timer.ElapsedMilliseconds, SoonLimit, "TryRead(5 s) took " + timer.ElapsedMilliseconds + " ms");
             }
         }
 
@@ -835,7 +835,7 @@ namespace SharedMemoryTests
                 Assert.AreEqual("T", thrown.ParamName);
                 StringAssert.Contains(thrown.Message, "36 bytes");
                 StringAssert.Contains(thrown.Message, "holds " + NodeSize);
-                Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, "It should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
+                TimeBound.Below(timer.ElapsedMilliseconds, PromptLimit, "It should throw before it waits, but took " + timer.ElapsedMilliseconds + " ms");
                 using (var cancelled = new CancellationTokenSource())
                 {
                     cancelled.Cancel();
@@ -900,10 +900,10 @@ namespace SharedMemoryTests
                 writes.Sort();
                 reads.Sort();
                 Console.WriteLine("10 writes took {0} to {1} us each, median {2}; 10 reads {3} to {4} us, median {5}", writes.Min(), writes.Max(), writes[5], reads.Min(), reads.Max(), reads[5]);
-                Assert.IsTrue(writes[8] < 15000, "Two writes took 15 ms or more: " + writes[9] + " and " + writes[8] + " us");
-                Assert.IsTrue(reads[8] < 15000, "Two reads took 15 ms or more: " + reads[9] + " and " + reads[8] + " us");
-                Assert.IsTrue(writes[5] < 1000, "The median write took " + writes[5] + " us");
-                Assert.IsTrue(reads[5] < 1000, "The median read took " + reads[5] + " us");
+                TimeBound.Below(writes[8], 15000, "Two writes took 15 ms or more: " + writes[9] + " and " + writes[8] + " us");
+                TimeBound.Below(reads[8], 15000, "Two reads took 15 ms or more: " + reads[9] + " and " + reads[8] + " us");
+                TimeBound.Below(writes[5], 1000, "The median write took " + writes[5] + " us");
+                TimeBound.Below(reads[5], 1000, "The median read took " + reads[5] + " us");
             }
         }
 
@@ -1177,7 +1177,7 @@ namespace SharedMemoryTests
                 Assert.IsNotNull(thrown, call + " should have thrown OperationCanceledException, but " + (waiting.IsFaulted ? "threw " + waiting.Exception.InnerException : "returned " + waiting.Result));
                 Assert.AreEqual(cancel.Token, thrown.CancellationToken, call + ": the exception's token");
                 Console.WriteLine("{0} threw {1} ms after the cancel", call, thrownAt - cancelledAt);
-                Assert.IsTrue(thrownAt - cancelledAt <= SoonLimit, call + " threw " + (thrownAt - cancelledAt) + " ms after the cancel");
+                TimeBound.AtMost(thrownAt - cancelledAt, SoonLimit, call + " threw " + (thrownAt - cancelledAt) + " ms after the cancel");
 
                 // The ring works on, both ways, from both instances
                 if (call == "Write")
@@ -1362,7 +1362,7 @@ namespace SharedMemoryTests
                 Assert.IsTrue(Finished(waiter), call + " should return");
                 Console.WriteLine("{0} returned {1} {2} ms after its instance closed", call, waiter.Result, returnedAt - closedAt);
                 Assert.AreEqual(CircularBufferStatus.Closed, waiter.Result, call);
-                Assert.IsTrue(returnedAt - closedAt < PromptLimit, call + " returned " + (returnedAt - closedAt) + " ms after its instance closed");
+                TimeBound.Below(returnedAt - closedAt, PromptLimit, call + " returned " + (returnedAt - closedAt) + " ms after its instance closed");
                 ObjectDisposedException thrown = Assert.ThrowsExactly<ObjectDisposedException>(() => waiting(), call + " after Close");
                 Assert.AreEqual(name, thrown.ObjectName);
             }
@@ -1946,7 +1946,8 @@ namespace SharedMemoryTests
 
         static void AssertWithin(long milliseconds, int lower, int upper, string what)
         {
-            Assert.IsTrue(milliseconds >= lower && milliseconds <= upper, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
+            Assert.IsTrue(milliseconds >= lower, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
+            TimeBound.AtMost(milliseconds, upper, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
         }
 
         static byte[] Pattern(int length, byte start)

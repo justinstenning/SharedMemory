@@ -185,7 +185,7 @@ namespace SharedMemoryTests
                 var destination = new byte[NodeSize];
                 var timer = Stopwatch.StartNew();
                 Assert.AreEqual(message.Length, ring.Read(destination, timeout: 1000), "The read after the failed write");
-                Assert.IsTrue(timer.ElapsedMilliseconds < 500, String.Format("The read past the failed write's node took {0} ms", timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, 500, String.Format("The read past the failed write's node took {0} ms", timer.ElapsedMilliseconds));
                 CollectionAssert.AreEqual(message, destination.Take(message.Length).ToArray());
 
                 Assert.AreEqual(0, ring.Read(destination, timeout: 0), "The read after that");
@@ -216,7 +216,7 @@ namespace SharedMemoryTests
                 timer.Stop();
 
                 CollectionAssert.AreEqual(message, read, overload + " did not get the good write");
-                Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, String.Format("{0} took {1} ms", overload, timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, PromptLimit, String.Format("{0} took {1} ms", overload, timer.ElapsedMilliseconds));
                 Assert.AreEqual(0, ring.Read(new byte[NodeSize], timeout: 0), "Something was left in the ring");
             }
         }
@@ -348,7 +348,7 @@ namespace SharedMemoryTests
                     Console.WriteLine("Read(timeout: 100) returned {0} after {1} ms", read, timer.ElapsedMilliseconds);
                     Assert.AreEqual(0, read);
                     Assert.IsTrue(timer.ElapsedMilliseconds >= 90, String.Format("The read returned after {0} ms, before its timeout", timer.ElapsedMilliseconds));
-                    Assert.IsTrue(timer.ElapsedMilliseconds < TimedCallLimit, String.Format("The read returned after {0} ms", timer.ElapsedMilliseconds));
+                    TimeBound.Below(timer.ElapsedMilliseconds, TimedCallLimit, String.Format("The read returned after {0} ms", timer.ElapsedMilliseconds));
                 }
                 finally
                 {

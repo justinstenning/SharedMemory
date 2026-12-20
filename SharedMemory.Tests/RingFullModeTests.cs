@@ -325,7 +325,7 @@ namespace SharedMemoryTests
                 bool written = Write(ring, call, 9, LongTimeout);
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.IsFalse(written, "A write on a full ring");
-                Assert.IsTrue(elapsed <= PromptLimit, "The write returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The write returned after " + elapsed + " ms");
                 Assert.AreEqual(0L, ring.DroppedItemCount);
                 AssertHolds(ring, 1, 2, 3);
             }
@@ -368,7 +368,7 @@ namespace SharedMemoryTests
                 {
                     var watch = Stopwatch.StartNew();
                     Assert.IsTrue(Write(ring, call, i, LongTimeout), "Item " + i);
-                    Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write of item " + i + " returned after " + watch.ElapsedMilliseconds + " ms");
+                    TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write of item " + i + " returned after " + watch.ElapsedMilliseconds + " ms");
                     Assert.AreEqual(Math.Max(0, i - 7), ring.DroppedItemCount, "Items dropped once item " + i + " is written");
                 }
                 AssertHolds(ring, 8, 9, 10, 11, 12, 13, 14);
@@ -405,7 +405,7 @@ namespace SharedMemoryTests
                     watch.Restart();
                     claim.Release();
                     Assert.IsTrue(Finish(writer), "The write, once the claim is released");
-                    Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned " + watch.ElapsedMilliseconds + " ms after the release");
+                    TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write returned " + watch.ElapsedMilliseconds + " ms after the release");
                     Assert.AreEqual(0L, ring.DroppedItemCount);
                 }
                 finally
@@ -537,7 +537,7 @@ namespace SharedMemoryTests
                 reader.ReturnTheItem();
 
                 Assert.IsTrue(Finish(writer), "The write, once the reader has returned its node");
-                Assert.IsTrue(returned - released <= PromptLimit, "The write returned " + (returned - released) + " ms after the reader returned its node");
+                TimeBound.AtMost(returned - released, PromptLimit, "The write returned " + (returned - released) + " ms after the reader returned its node");
                 Assert.AreEqual(0L, ring.DroppedItemCount);
                 AssertHolds(ring, 2, 3, 4);
             }
@@ -585,11 +585,11 @@ namespace SharedMemoryTests
 
                 var watch = Stopwatch.StartNew();
                 Assert.IsFalse(Write(opener, "Write", 9, LongTimeout));
-                Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
 #if !LIBRARY_NET35
                 watch.Restart();
                 Assert.AreEqual(CircularBufferStatus.Closed, opener.TryWrite(Number(9), TimeSpan.FromMilliseconds(LongTimeout)));
-                Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The TryWrite returned after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The TryWrite returned after " + watch.ElapsedMilliseconds + " ms");
 #endif
                 Assert.AreEqual(0L, opener.DroppedItemCount);
                 AssertHolds(opener, 1, 2, 3);
@@ -619,7 +619,7 @@ namespace SharedMemoryTests
 
                 var watch = Stopwatch.StartNew();
                 Assert.IsTrue(Write(ring, "Write", 4, LongTimeout), "The write, with a node freed after its look");
-                Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
                 Assert.AreEqual(1, looks, "Looks that found the ring full");
                 Assert.AreEqual(0L, ring.DroppedItemCount);
                 Assert.AreEqual(0, steps.Count(CircularBuffer.RingStep.Dropped));
@@ -685,7 +685,7 @@ namespace SharedMemoryTests
 
                 var watch = Stopwatch.StartNew();
                 Assert.IsFalse(Write(ring, "Write", 9, 0), "A write that loses every node it frees");
-                Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
                 Assert.AreEqual(NodeCount, steps.Count(CircularBuffer.RingStep.Dropped), "Drops of one write");
                 Assert.AreEqual((long)NodeCount, ring.DroppedItemCount);
                 Assert.AreEqual(0L, other.DroppedItemCount);

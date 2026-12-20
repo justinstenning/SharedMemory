@@ -405,7 +405,8 @@ namespace SharedMemoryTests
             Assert.IsTrue(after != null && after.GetType() == typeof(TimeoutException), what + " should throw TimeoutException, but " + (after == null ? "threw nothing" : "threw " + after));
             Assert.AreEqual(before.Message, after.Message, what + ": the message");
             Console.WriteLine("{0} threw TimeoutException after {1} ms", what, took);
-            Assert.IsTrue(took >= GateLower && took <= GateUpper, String.Format("{0} threw after {1} ms, outside {2} to {3} ms", what, took, GateLower, GateUpper));
+            Assert.IsTrue(took >= GateLower, String.Format("{0} threw after {1} ms, outside {2} to {3} ms", what, took, GateLower, GateUpper));
+            TimeBound.AtMost(took, GateUpper, String.Format("{0} threw after {1} ms, outside {2} to {3} ms", what, took, GateLower, GateUpper));
         }
 
         /// <summary>
@@ -523,7 +524,7 @@ namespace SharedMemoryTests
                 {
                     var clock = Stopwatch.StartNew();
                     Assert.AreEqual(parameter, Assert.ThrowsExactly<ArgumentNullException>(call, what).ParamName, what);
-                    Assert.IsTrue(clock.ElapsedMilliseconds < GateLower, what + " took " + clock.ElapsedMilliseconds + " ms, as long as a wait at the gate");
+                    TimeBound.Below(clock.ElapsedMilliseconds, GateLower, what + " took " + clock.ElapsedMilliseconds + " ms, as long as a wait at the gate");
                 };
 
                 Assert.IsTrue(owner.AcquireReadLock(0) && array.AcquireReadLock(0), "The owners' read locks");

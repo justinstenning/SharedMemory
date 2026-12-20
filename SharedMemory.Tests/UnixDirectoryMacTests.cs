@@ -837,7 +837,7 @@ namespace SharedMemoryTests
             Console.WriteLine(what + ", " + directory + ": " + watch.ElapsedMilliseconds + " ms: " + e.Message);
             StringAssert.StartsWith(e.Message, "The folder '" + directory + "/' for shared memory '" + name, what + ", " + directory);
             StringAssert.EndsWith(e.Message, "' does not exist or is not a folder.", what + ", " + directory);
-            Assert.IsTrue(watch.ElapsedMilliseconds < 100, what + ", " + directory + ": thrown after " + watch.ElapsedMilliseconds + " ms, not at once");
+            TimeBound.Below(watch.ElapsedMilliseconds, 100, what + ", " + directory + ": thrown after " + watch.ElapsedMilliseconds + " ms, not at once");
         }
 
         static void AssertNothingMade(TestFolder root, string name)

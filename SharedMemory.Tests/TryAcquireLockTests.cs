@@ -270,7 +270,7 @@ namespace SharedMemoryTests
                 Assert.IsNotNull(thrown, call + " should have thrown OperationCanceledException, but " + (waiting.IsFaulted ? "threw " + waiting.Exception.InnerException : "returned " + waiting.Result));
                 Assert.AreEqual(cancel.Token, thrown.CancellationToken, call + ": the exception's token");
                 Console.WriteLine("{0} lock threw {1} ms after the cancel", kind, thrownAt - cancelledAt);
-                Assert.IsTrue(thrownAt - cancelledAt <= SoonLimit, call + " threw " + (thrownAt - cancelledAt) + " ms after the cancel");
+                TimeBound.AtMost(thrownAt - cancelledAt, SoonLimit, call + " threw " + (thrownAt - cancelledAt) + " ms after the cancel");
                 Assert.AreEqual(before, Gates(probe), call + ": the gates after the cancel");
                 Release(owner, Other(kind));
             }
@@ -363,7 +363,8 @@ namespace SharedMemoryTests
                 Console.WriteLine("{0} returned {1} after {2} ms", call, waiting.Result, took);
                 Assert.IsFalse(waiting.Result, call);
                 // Its deadline is on the stopwatch, and the upper bound allows a slice and 60 ms, as TimedUpper does
-                Assert.IsTrue(took >= 300 - 1 && took <= 300 + 16 + 60, call + " returned after " + took + " ms");
+                Assert.IsTrue(took >= 300 - 1, call + " returned after " + took + " ms");
+                TimeBound.AtMost(took, 300 + 16 + 60, call + " returned after " + took + " ms");
                 Assert.AreEqual(before, Gates(probe), call + ": the gates after the call");
                 Release(owner, Other(kind));
             }
@@ -475,9 +476,9 @@ namespace SharedMemoryTests
 
                 times.Sort();
                 Console.WriteLine("10 calls of {0} took {1} to {2} us each, median {3}; -2 ms threw after {4} us", call, times[0], times[9], times[5], threwAfter);
-                Assert.IsTrue(times[8] < 15000, "Two calls took 15 ms or more: " + times[9] + " and " + times[8] + " us");
-                Assert.IsTrue(times[5] < 1000, "The median call took " + times[5] + " us");
-                Assert.IsTrue(threwAfter < 15000, "-2 ms threw after " + threwAfter + " us");
+                TimeBound.Below(times[8], 15000, "Two calls took 15 ms or more: " + times[9] + " and " + times[8] + " us");
+                TimeBound.Below(times[5], 1000, "The median call took " + times[5] + " us");
+                TimeBound.Below(threwAfter, 15000, "-2 ms threw after " + threwAfter + " us");
                 Assert.AreEqual(before, Gates(probe), call + ": the gates after the calls");
                 Release(owner, Other(kind));
             }
@@ -555,7 +556,7 @@ namespace SharedMemoryTests
                             var clock = Stopwatch.StartNew();
                             var thrown = Assert.ThrowsExactly<ObjectDisposedException>(() => TryAcquire(closed, lockKind, Second, token), call);
                             Assert.AreEqual(name, thrown.ObjectName, call + ": the exception's object name");
-                            Assert.IsTrue(clock.ElapsedMilliseconds < SoonLimit, call + " threw after " + clock.ElapsedMilliseconds + " ms");
+                            TimeBound.Below(clock.ElapsedMilliseconds, SoonLimit, call + " threw after " + clock.ElapsedMilliseconds + " ms");
                             Assert.AreEqual(before, Gates(probe), call + ": the gates after the call");
                         }
                         Release(owner, Other(kind));
@@ -618,7 +619,7 @@ namespace SharedMemoryTests
                         call + " should have thrown ObjectDisposedException, but " + (waiting.IsFaulted ? "threw " + thrown : "returned " + waiting.Result));
                     Assert.AreEqual(name, ((ObjectDisposedException)thrown).ObjectName, call + ": the exception's object name");
                     Console.WriteLine("{0} lock threw {1} ms after the {2}", kind, thrownAt - closedAt, how);
-                    Assert.IsTrue(thrownAt - closedAt <= SoonLimit, call + " threw " + (thrownAt - closedAt) + " ms after the " + how);
+                    TimeBound.AtMost(thrownAt - closedAt, SoonLimit, call + " threw " + (thrownAt - closedAt) + " ms after the " + how);
                     Assert.AreEqual(before, Gates(probe), call + ": the gates after the " + how);
                     Release(owner, Other(kind));
                 }
@@ -729,7 +730,8 @@ namespace SharedMemoryTests
 
         static void AssertWithin(long milliseconds, int lower, int upper, string what)
         {
-            Assert.IsTrue(milliseconds >= lower && milliseconds <= upper, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
+            Assert.IsTrue(milliseconds >= lower, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
+            TimeBound.AtMost(milliseconds, upper, String.Format("{0} took {1} ms, outside {2} to {3} ms", what, milliseconds, lower, upper));
         }
 
         static TimeSpan ProcessorTime()

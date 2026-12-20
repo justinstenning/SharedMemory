@@ -542,7 +542,7 @@ namespace SharedMemoryTests
 
                 AssertIs<ArgumentOutOfRangeException>(thrown, "A batch of " + maxCount);
                 Assert.AreEqual("maxCount", ((ArgumentOutOfRangeException)thrown).ParamName);
-                Assert.IsTrue(elapsed <= PromptLimit, "The call threw after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The call threw after " + elapsed + " ms");
 
                 if (call == "write")
                 {
@@ -797,7 +797,7 @@ namespace SharedMemoryTests
                 waits.Clear();
 
                 long last = Math.Max(Finish(one), Finish(two)) - committed;
-                Assert.IsTrue(last <= PromptLimit, "The second reader had its item " + last + " ms after the batch was committed");
+                TimeBound.AtMost(last, PromptLimit, "The second reader had its item " + last + " ms after the batch was committed");
                 Assert.IsTrue(waits.Values.All(count => count <= 1), "Waits each reader started after the commit: " + String.Join(", ", waits.Values));
                 AssertNothingToRead(owner);
             }
@@ -1059,7 +1059,7 @@ namespace SharedMemoryTests
                         LeakTests.Mapping mapping = LeakTests.Mapping.Of(opener);
                         var watch = Stopwatch.StartNew();
                         opener.Close();
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
                         Assert.IsTrue(mapping.IsMapped, "The memory should stay mapped while the batch is live");
 
                         for (int i = 0; i < batch.Count; i++)
@@ -1190,13 +1190,13 @@ namespace SharedMemoryTests
                         break;
                     case "TimedOutAtOnce":
                         Assert.AreEqual(CircularBufferStatus.TimedOut, Claim(opener, call, 4, TimeSpan.Zero));
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
                         break;
                     case "ClosedAfterTheOwnerShutDown":
                         owner.Close();
                         watch.Restart();
                         Assert.AreEqual(CircularBufferStatus.Closed, Claim(opener, call, 4, LongTimeout));
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
                         break;
                     case "ClosedWhileWaiting":
                     {
@@ -1211,7 +1211,7 @@ namespace SharedMemoryTests
                         watch.Restart();
                         opener.Close();
                         Assert.AreEqual(CircularBufferStatus.Closed, Finish(waiting));
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned " + watch.ElapsedMilliseconds + " ms after Close");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call returned " + watch.ElapsedMilliseconds + " ms after Close");
                         break;
                     }
                     case "CancelledBefore":
@@ -1245,7 +1245,7 @@ namespace SharedMemoryTests
                         watch.Restart();
                         cancel.Cancel();
                         Assert.IsInstanceOfType(Finish(waiting), typeof(OperationCanceledException));
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned " + watch.ElapsedMilliseconds + " ms after the cancel");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call returned " + watch.ElapsedMilliseconds + " ms after the cancel");
                         break;
                     }
                     case "InstanceClosed":

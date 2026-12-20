@@ -97,7 +97,8 @@ namespace SharedMemoryTests
                 watch.Stop();
 
                 StringAssert.Contains(e.Message, name);
-                Assert.IsTrue(watch.ElapsedMilliseconds >= 1000 && watch.ElapsedMilliseconds <= 1500, "gave up after " + watch.ElapsedMilliseconds + " ms");
+                Assert.IsTrue(watch.ElapsedMilliseconds >= 1000, "gave up after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, 1500, "gave up after " + watch.ElapsedMilliseconds + " ms");
             }
         }
 
@@ -155,7 +156,8 @@ namespace SharedMemoryTests
                 InvalidOperationException e = LayoutMarkerTests.Refused(() => Open(kind, name), out ms);
                 StringAssert.Contains(e.Message, name);
                 StringAssert.Contains(e.Message, "is not ready");
-                Assert.IsTrue(ms >= 1000 && ms <= 1500, "gave up after " + ms + " ms");
+                Assert.IsTrue(ms >= 1000, "gave up after " + ms + " ms");
+                TimeBound.AtMost(ms, 1500, "gave up after " + ms + " ms");
             }
         }
 
@@ -217,7 +219,8 @@ namespace SharedMemoryTests
                 StringAssert.Contains(e.Message, name);
                 StringAssert.Contains(e.Message, "is not ready");
                 Assert.IsFalse(e.Message.Contains("node count"), "The opener waited for the node count, as for a ring with no marker, and gave up after " + ms + " ms: " + e.Message);
-                Assert.IsTrue(ms >= 1000 && ms <= 1500, "gave up after " + ms + " ms");
+                Assert.IsTrue(ms >= 1000, "gave up after " + ms + " ms");
+                TimeBound.AtMost(ms, 1500, "gave up after " + ms + " ms");
             }
         }
 
@@ -263,7 +266,7 @@ namespace SharedMemoryTests
                     StringAssert.Contains(e.Message, name);
                     StringAssert.Contains(e.Message, "is not ready");
                     StringAssert.Contains(e.Message, "closed");
-                    Assert.IsTrue(failedAt - owner.ClosedAt <= 100, "The opener threw " + (failedAt - owner.ClosedAt) + " ms after its owner closed: " + e.Message);
+                    TimeBound.AtMost(failedAt - owner.ClosedAt, 100, "The opener threw " + (failedAt - owner.ClosedAt) + " ms after its owner closed: " + e.Message);
                 }
                 finally
                 {
