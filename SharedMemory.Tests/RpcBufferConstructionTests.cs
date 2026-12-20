@@ -22,15 +22,19 @@
 
 #if HAS_RPC_BUFFER
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SharedMemory;
+using static SharedMemoryTests.RpcBufferOptionsTests;
 using static SharedMemoryTests.RpcPackets;
 
 namespace SharedMemoryTests
 {
     /// <summary>
     /// What an RpcBuffer does while it is being constructed: its own constructor starts reading the channel, so a subclass's
-    /// constructor can already use it.
+    /// constructor can already use it, and a request that arrives from then on is handled.
     /// </summary>
     [TestClass]
     public class RpcBufferConstructionTests
@@ -59,6 +63,25 @@ namespace SharedMemoryTests
             {
                 whileConstructing();
             }
+        }
+
+        /// <summary>
+        /// The four constructors that take a handler and the channel's sizes, each called as a user would write it. The lambda
+        /// tells <see cref="Calls"/> of each call, and where its type has a result, answers with each byte plus 2, as
+        /// <see cref="WithOptions"/>' do.
+        /// </summary>
+        static readonly Dictionary<string, Func<string, Calls, RpcBuffer>> WithSizes =
+            new Dictionary<string, Func<string, Calls, RpcBuffer>>
+            {
+                { ActionHandler, (name, calls) => new RpcBuffer(name, (msgId, payload) => { calls.Took(payload); }, bufferCapacity: Capacity) },
+                { AsyncHandler, (name, calls) => new RpcBuffer(name, async (msgId, payload) => { await Task.Yield(); calls.Took(payload); }, bufferCapacity: Capacity) },
+                { ResultHandler, (name, calls) => new RpcBuffer(name, (msgId, payload) => { return calls.Answer(payload); }, bufferCapacity: Capacity) },
+                { AsyncResultHandler, (name, calls) => new RpcBuffer(name, async (msgId, payload) => { await Task.Yield(); return calls.Answer(payload); }, bufferCapacity: Capacity) },
+            };
+
+        static RpcBuffer Make(string handler, bool withOptions, string name, Calls calls)
+        {
+            return withOptions ? WithOptions[handler](name, new RpcBufferOptions { BufferCapacity = Capacity }, calls) : WithSizes[handler](name, calls);
         }
 
         static string NewName()
@@ -101,6 +124,126 @@ namespace SharedMemoryTests
                 Assert.IsTrue(answer.Success, "The opener answers a call made while its subclass's constructor runs.");
                 CollectionAssert.AreEqual(RpcEndpoint.Add(Payload, 2), answer.Data, "The opener's answer.");
             }
+        }
+
+        /// <summary>
+        /// A request that reaches an opener while its constructor runs is handled, whichever constructor took the handler. The
+        /// owner calls while the opener's constructor is held just after the opener started reading, and is answered there.
+        /// </summary>
+        [TestMethod]
+        [DataRow(ActionHandler, false)]
+        [DataRow(ActionHandler, true)]
+        [DataRow(AsyncHandler, false)]
+        [DataRow(AsyncHandler, true)]
+        [DataRow(ResultHandler, false)]
+        [DataRow(ResultHandler, true)]
+        [DataRow(AsyncResultHandler, false)]
+        [DataRow(AsyncResultHandler, true)]
+        public void Request_ArrivingWhileTheOpenerIsConstructed_IsHandled(string handler, bool withOptions)
+        {
+            string name = NewName();
+            var calls = new Calls();
+            using (var owner = new RpcBuffer(name, bufferCapacity: Capacity))
+            {
+                Held held = HoldConstructor(false, () => owner.RemoteRequest(Payload, 2000));
+                using (RpcBuffer opener = Construct(() => Make(handler, withOptions, name, calls)))
+                {
+                    Assert.IsFalse(opener.IsChannelOwner, "The second RpcBuffer on the channel is its opener.");
+                    AssertHandled(handler, held, calls);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The same for an owner: an opener that joins and calls while the owner's constructor is held just after the owner
+        /// started reading is answered there.
+        /// </summary>
+        [TestMethod]
+        [DataRow(ActionHandler, false)]
+        [DataRow(ActionHandler, true)]
+        [DataRow(AsyncHandler, false)]
+        [DataRow(AsyncHandler, true)]
+        [DataRow(ResultHandler, false)]
+        [DataRow(ResultHandler, true)]
+        [DataRow(AsyncResultHandler, false)]
+        [DataRow(AsyncResultHandler, true)]
+        public void Request_ArrivingWhileTheOwnerIsConstructed_IsHandled(string handler, bool withOptions)
+        {
+            string name = NewName();
+            var calls = new Calls();
+            RpcBuffer opener = null;
+            try
+            {
+                Held held = HoldConstructor(true, () =>
+                {
+                    opener = new RpcBuffer(name);
+                    return opener.RemoteRequest(Payload, 2000);
+                });
+                using (RpcBuffer owner = Construct(() => Make(handler, withOptions, name, calls)))
+                {
+                    Assert.IsTrue(owner.IsChannelOwner, "The first RpcBuffer on the channel is its owner.");
+                    AssertHandled(handler, held, calls);
+                }
+            }
+            finally
+            {
+                if (opener != null)
+                    opener.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// What happened while a constructor was held.
+        /// </summary>
+        sealed class Held
+        {
+            public int Times;
+            public RpcResponse Answer;
+            public ulong RequestsReceived;
+        }
+
+        /// <summary>
+        /// Holds the constructor that this thread runs next, of an owner or of an opener, just after its instance has started
+        /// reading the channel, while <paramref name="call"/> makes the other end's request. Another thread's constructors, and
+        /// this thread's for the other role, go through.
+        /// </summary>
+        static Held HoldConstructor(bool ofOwner, Func<RpcResponse> call)
+        {
+            var held = new Held();
+            int thread = Environment.CurrentManagedThreadId;
+            RpcBuffer.ReadStarted = constructing =>
+            {
+                if (Environment.CurrentManagedThreadId != thread || constructing.IsChannelOwner != ofOwner)
+                    return;
+                held.Times++;
+                held.Answer = call();
+                held.RequestsReceived = constructing.Statistics.RequestsReceived;
+            };
+            return held;
+        }
+
+        static RpcBuffer Construct(Func<RpcBuffer> make)
+        {
+            try
+            {
+                return make();
+            }
+            finally
+            {
+                RpcBuffer.ReadStarted = null;
+            }
+        }
+
+        static void AssertHandled(string handler, Held held, Calls calls)
+        {
+            Assert.AreEqual(1, held.Times, "The constructor was held once.");
+            Assert.IsTrue(held.Answer.Success, "A request that arrived while the constructor ran is answered. The instance received "
+                + held.RequestsReceived + " request, and its handler ran " + calls.Payloads.Length + " times.");
+            CollectionAssert.AreEqual(Payload, calls.Payloads.Single(), "The payload the handler was given.");
+            if (handler == ResultHandler || handler == AsyncResultHandler)
+                CollectionAssert.AreEqual(RpcEndpoint.Add(Payload, 2), held.Answer.Data, "The handler's answer.");
+            else
+                Assert.AreEqual(0, held.Answer.Data == null ? 0 : held.Answer.Data.Length, "The answer, from a handler with no result.");
         }
     }
 }

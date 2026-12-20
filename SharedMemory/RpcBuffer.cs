@@ -704,6 +704,11 @@ namespace SharedMemory
         Func<ulong, byte[], Task<byte[]>> AsyncRemoteCallHandlerWithResult = null;
 
         /// <summary>
+        /// For the tests alone: a constructor calls it with its instance once the instance has started reading the channel. Null outside the tests.
+        /// </summary>
+        internal static Action<RpcBuffer> ReadStarted;
+
+        /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
@@ -1142,6 +1147,10 @@ namespace SharedMemory
             Task readTask = new Task(ReadThread, TaskCreationOptions.LongRunning);
 
             readTask.Start();
+
+            Action<RpcBuffer> readStarted = ReadStarted;
+            if (readStarted != null)
+                readStarted(this);
         }
 
         object mutex = new object();
