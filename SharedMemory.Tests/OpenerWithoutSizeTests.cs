@@ -9,9 +9,9 @@ namespace SharedMemoryTests
     /// <summary>
     /// An opener whose header gave it no buffer size: the header has no layout marker and a size of 16 bytes, the header alone,
     /// so <see cref="SharedBuffer.BufferSize"/> is 0. Such an opener may read and write up to the end of the memory it mapped,
-    /// through every overload. On Windows that is the rest of the header's page, and on macOS the whole buffer. On Linux the
-    /// opener maps the 16 bytes alone, and the .NET Framework 3.5 build cannot tell how much it mapped: both refuse every
-    /// copy, so the tests do not run on Linux and are not compiled against that build.
+    /// through every overload. On macOS that is the whole buffer, so every overload copies. On Windows and Linux the opener
+    /// maps the 16 bytes alone, so every overload refuses the copy. The .NET Framework 3.5 build cannot tell how much it
+    /// mapped and refuses too; the tests are not compiled against that build.
     /// </summary>
     [TestClass]
     public class OpenerWithoutSizeTests
@@ -21,7 +21,7 @@ namespace SharedMemoryTests
         const long Position = 500;
 
         [TestMethod]
-        [OSCondition(OperatingSystems.Windows | OperatingSystems.OSX)]
+        [OSCondition(OperatingSystems.OSX)]
         [DataRow("bytes")]
         [DataRow("elements")]
         [DataRow("pointer")]
@@ -35,30 +35,14 @@ namespace SharedMemoryTests
             {
                 Assert.AreEqual(0L, opener.BufferSize, "The opener should have no size.");
 
-                switch (overload)
-                {
-                    case "bytes":
-                        opener.Write(data, Position);
-                        break;
-                    case "elements":
-                        opener.Write(ToInts(data), Position);
-                        break;
-                    case "pointer":
-                        Pinned(data, p => opener.Write(p, data.Length, Position));
-                        break;
-                    case "delegate":
-                        opener.Write(p => Marshal.Copy(data, 0, p, data.Length), Position);
-                        break;
-                    default:
-                        throw new InvalidOperationException("Unknown overload " + overload);
-                }
+                Write(opener, overload, data);
 
                 CollectionAssert.AreEqual(data, owner.ReadBytes(Count, Position));
             }
         }
 
         [TestMethod]
-        [OSCondition(OperatingSystems.Windows | OperatingSystems.OSX)]
+        [OSCondition(OperatingSystems.OSX)]
         [DataRow("bytes")]
         [DataRow("elements")]
         [DataRow("pointer")]
@@ -72,30 +56,98 @@ namespace SharedMemoryTests
             {
                 Assert.AreEqual(0L, opener.BufferSize, "The opener should have no size.");
                 owner.WriteBytes(data, Position);
-                var read = new byte[Count];
-
-                switch (overload)
-                {
-                    case "bytes":
-                        opener.Read(read, Position);
-                        break;
-                    case "elements":
-                        var values = new int[Count / sizeof(int)];
-                        opener.Read(values, Position);
-                        Buffer.BlockCopy(values, 0, read, 0, Count);
-                        break;
-                    case "pointer":
-                        Pinned(read, p => opener.Read(p, read.Length, Position));
-                        break;
-                    case "delegate":
-                        opener.Read(p => Marshal.Copy(p, read, 0, read.Length), Position);
-                        break;
-                    default:
-                        throw new InvalidOperationException("Unknown overload " + overload);
-                }
+                byte[] read = Read(opener, overload);
 
                 CollectionAssert.AreEqual(data, read);
             }
+        }
+
+        [TestMethod]
+        [OSCondition(OperatingSystems.Windows | OperatingSystems.Linux)]
+        [DataRow("bytes")]
+        [DataRow("elements")]
+        [DataRow("pointer")]
+        [DataRow("delegate")]
+        public void Write_ByAnOpenerWithoutASize_IsRefused(string overload)
+        {
+            string name = Guid.NewGuid().ToString();
+            byte[] data = Pattern(3);
+            using (var owner = new HeaderWithoutASize(name, Size))
+            using (var opener = new BufferReadWrite(name))
+            {
+                Assert.AreEqual(0L, opener.BufferSize, "The opener should have no size.");
+
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Write(opener, overload, data));
+
+                CollectionAssert.AreEqual(new byte[Count], owner.ReadBytes(Count, Position));
+            }
+        }
+
+        [TestMethod]
+        [OSCondition(OperatingSystems.Windows | OperatingSystems.Linux)]
+        [DataRow("bytes")]
+        [DataRow("elements")]
+        [DataRow("pointer")]
+        [DataRow("delegate")]
+        public void Read_ByAnOpenerWithoutASize_IsRefused(string overload)
+        {
+            string name = Guid.NewGuid().ToString();
+            using (var owner = new HeaderWithoutASize(name, Size))
+            using (var opener = new BufferReadWrite(name))
+            {
+                Assert.AreEqual(0L, opener.BufferSize, "The opener should have no size.");
+                owner.WriteBytes(Pattern(7), Position);
+
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Read(opener, overload));
+            }
+        }
+
+        static void Write(BufferReadWrite opener, string overload, byte[] data)
+        {
+            switch (overload)
+            {
+                case "bytes":
+                    opener.Write(data, Position);
+                    break;
+                case "elements":
+                    opener.Write(ToInts(data), Position);
+                    break;
+                case "pointer":
+                    Pinned(data, p => opener.Write(p, data.Length, Position));
+                    break;
+                case "delegate":
+                    opener.Write(p => Marshal.Copy(data, 0, p, data.Length), Position);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unknown overload " + overload);
+            }
+        }
+
+        static byte[] Read(BufferReadWrite opener, string overload)
+        {
+            var read = new byte[Count];
+
+            switch (overload)
+            {
+                case "bytes":
+                    opener.Read(read, Position);
+                    break;
+                case "elements":
+                    var values = new int[Count / sizeof(int)];
+                    opener.Read(values, Position);
+                    Buffer.BlockCopy(values, 0, read, 0, Count);
+                    break;
+                case "pointer":
+                    Pinned(read, p => opener.Read(p, read.Length, Position));
+                    break;
+                case "delegate":
+                    opener.Read(p => Marshal.Copy(p, read, 0, read.Length), Position);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unknown overload " + overload);
+            }
+
+            return read;
         }
 
         static byte[] Pattern(int seed)
