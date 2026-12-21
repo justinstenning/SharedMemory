@@ -20,7 +20,9 @@ namespace SharedMemoryTests
 #pragma warning disable CS0618 // NodeHeader and ReadNodeHeader are obsolete, and tested until 3.0 removes them
         static readonly int NodeHeaderSize = Marshal.SizeOf(typeof(CircularBuffer.NodeHeader));
 #pragma warning restore CS0618
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         static readonly int NodeStructSize = Marshal.SizeOf(typeof(CircularBuffer.Node));
+#pragma warning restore CS0618
 
         // 64 bytes: a whole node
         [StructLayout(LayoutKind.Sequential)]
@@ -427,10 +429,12 @@ namespace SharedMemoryTests
 #pragma warning restore CS0618
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         static long NodeField(int node, string field)
         {
             return NodeHeaderSize + (long)NodeStructSize * node + Marshal.OffsetOf(typeof(CircularBuffer.Node), field).ToInt64();
         }
+#pragma warning restore CS0618
 
         static long NodeBuffer(int node)
         {

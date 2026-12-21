@@ -20,11 +20,11 @@ namespace SharedMemoryTests
         const int Length = 10;
 
         // The closed-gate rows' ReadWriteTimeout, unlike the default 100 ms. Windows can end a gate wait up to a timer tick
-        // (15.6 ms) early, and the upper bound allows a tick and 60 ms for a slow machine's scheduling
-        // (CircularBufferWaitTests.TimedCallLimit)
+        // (15.6 ms) early. A busy machine can return from the wait 90 ms late or more, so the upper bound is loose: it is
+        // there to fail a wait that ignored its timeout, which takes a second or longer
         const int GateTimeout = 150;
         const int GateLower = GateTimeout - 16;
-        const int GateUpper = GateTimeout + 16 + 60;
+        const int GateUpper = 500;
 
         static bool Writes(string call)
         {

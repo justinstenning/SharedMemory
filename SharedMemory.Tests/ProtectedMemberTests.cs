@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -10,6 +11,7 @@ namespace SharedMemoryTests
     /// The protected members a subclass can use: the events, set on Windows only, and the map and its
     /// view, set everywhere but macOS, where the memory is mapped without a MemoryMappedFile. A buffer
     /// waits on, signals and disposes its own events, whatever a subclass assigns to the properties.
+    /// The four event properties are obsolete, so the subclasses here reach them by reflection.
     /// </summary>
     [TestClass]
     public class ProtectedMemberTests
@@ -134,14 +136,35 @@ namespace SharedMemoryTests
                 Assert.IsNull(member, memberName + " should be null on this platform.");
         }
 
-#pragma warning disable CS0618 // the wait-handle properties are obsolete
+        // A protected wait-handle property of the library's class, as a subclass sees it
+        static PropertyInfo WaitHandleProperty(Type declaringType, string name)
+        {
+            var property = declaringType.GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+            Assert.IsNotNull(property, declaringType.Name + "." + name + " is gone.");
+            Assert.AreEqual(typeof(EventWaitHandle), property.PropertyType, declaringType.Name + "." + name + " changed type.");
+            Assert.IsTrue(property.GetGetMethod(true).IsFamily, declaringType.Name + "." + name + " is no longer protected.");
+            return property;
+        }
+
+        static EventWaitHandle GetWaitHandle(Type declaringType, string name, object buffer)
+        {
+            return (EventWaitHandle)WaitHandleProperty(declaringType, name).GetValue(buffer, null);
+        }
+
+        static void SetWaitHandle(Type declaringType, string name, object buffer, EventWaitHandle handle)
+        {
+            var property = WaitHandleProperty(declaringType, name);
+            Assert.IsTrue(property.GetSetMethod(true) != null && property.GetSetMethod(true).IsFamily, declaringType.Name + "." + name + " lost its protected setter.");
+            property.SetValue(buffer, handle, null);
+        }
+
         class ExposedBufferReadWrite : BufferReadWrite
         {
             public ExposedBufferReadWrite(string name, int bufferSize) : base(name, bufferSize) { }
             public ExposedBufferReadWrite(string name) : base(name) { }
 
-            public EventWaitHandle ExposedWriteWaitEvent { get { return WriteWaitEvent; } }
-            public EventWaitHandle ExposedReadWaitEvent { get { return ReadWaitEvent; } }
+            public EventWaitHandle ExposedWriteWaitEvent { get { return GetWaitHandle(typeof(BufferWithLocks), "WriteWaitEvent", this); } }
+            public EventWaitHandle ExposedReadWaitEvent { get { return GetWaitHandle(typeof(BufferWithLocks), "ReadWaitEvent", this); } }
             public object ExposedMmf { get { return Mmf; } }
             public object ExposedView { get { return View; } }
         }
@@ -151,21 +174,20 @@ namespace SharedMemoryTests
             public ExposedCircularBuffer(string name, int nodeCount, int nodeBufferSize) : base(name, nodeCount, nodeBufferSize) { }
             public ExposedCircularBuffer(string name) : base(name) { }
 
-            public EventWaitHandle ExposedDataExists { get { return DataExists; } }
-            public EventWaitHandle ExposedNodeAvailable { get { return NodeAvailable; } }
+            public EventWaitHandle ExposedDataExists { get { return GetWaitHandle(typeof(CircularBuffer), "DataExists", this); } }
+            public EventWaitHandle ExposedNodeAvailable { get { return GetWaitHandle(typeof(CircularBuffer), "NodeAvailable", this); } }
             public object ExposedMmf { get { return Mmf; } }
             public object ExposedView { get { return View; } }
 
             public void AssignDataExists(EventWaitHandle handle)
             {
-                DataExists = handle;
+                SetWaitHandle(typeof(CircularBuffer), "DataExists", this, handle);
             }
 
             public void AssignNodeAvailable(EventWaitHandle handle)
             {
-                NodeAvailable = handle;
+                SetWaitHandle(typeof(CircularBuffer), "NodeAvailable", this, handle);
             }
         }
-#pragma warning restore CS0618
     }
 }

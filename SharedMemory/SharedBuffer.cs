@@ -1472,7 +1472,7 @@ namespace SharedMemory
             CheckLength(length);
             CheckRange(bufferPosition, length, "bufferPosition");
 #if NETCORE
-            Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, BufferSize - bufferPosition, length);
+            Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, length, length);
 #elif NET46Plus
             // The length as the destination's size: CheckRange has already held it to what may be reached, and BufferSize is
             // not above zero for an opener that found no size in the header

@@ -704,6 +704,11 @@ namespace SharedMemory
         Func<ulong, byte[], Task<byte[]>> AsyncRemoteCallHandlerWithResult = null;
 
         /// <summary>
+        /// For the tests alone: a constructor calls it with its instance once the instance has started reading the channel. Null outside the tests.
+        /// </summary>
+        internal static Action<RpcBuffer> ReadStarted;
+
+        /// <summary>
         /// Construct a new RpcBuffer
         /// </summary>
         /// <param name="name">The channel name. This is the name the owner and the opener share. Each channel must have a unique value.</param>
@@ -723,9 +728,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Action<ulong, byte[]> remoteCallHandler, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, bufferCapacity, protocolVersion, bufferNodeCount)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, remoteCallHandler: remoteCallHandler)
         {
-            RemoteCallHandler = remoteCallHandler;
         }
 
         /// <summary>
@@ -748,9 +752,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], Task> asyncRemoteCallHandler, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, bufferCapacity, protocolVersion, bufferNodeCount)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, asyncRemoteCallHandler: asyncRemoteCallHandler)
         {
-            AsyncRemoteCallHandler = asyncRemoteCallHandler;
         }
 
         /// <summary>
@@ -773,9 +776,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], byte[]> remoteCallHandlerWithResult, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, bufferCapacity, protocolVersion, bufferNodeCount)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, remoteCallHandlerWithResult: remoteCallHandlerWithResult)
         {
-            RemoteCallHandlerWithResult = remoteCallHandlerWithResult;
         }
 
         /// <summary>
@@ -798,9 +800,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], Task<byte[]>> asyncRemoteCallHandlerWithResult, int bufferCapacity = 50000, RpcProtocol protocolVersion = RpcProtocol.V2, int bufferNodeCount = 10) :
-            this(name, bufferCapacity, protocolVersion, bufferNodeCount)
+            this(name, unixFolder: null, bufferCapacity, protocolVersion, bufferNodeCount, asyncRemoteCallHandlerWithResult: asyncRemoteCallHandlerWithResult)
         {
-            AsyncRemoteCallHandlerWithResult = asyncRemoteCallHandlerWithResult;
         }
 
         /// <summary>
@@ -829,9 +830,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Action<ulong, byte[]> remoteCallHandler, RpcBufferOptions options) :
-            this(name, options)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, remoteCallHandler: remoteCallHandler)
         {
-            RemoteCallHandler = remoteCallHandler;
         }
 
         /// <summary>
@@ -860,9 +860,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], Task> asyncRemoteCallHandler, RpcBufferOptions options) :
-            this(name, options)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, asyncRemoteCallHandler: asyncRemoteCallHandler)
         {
-            AsyncRemoteCallHandler = asyncRemoteCallHandler;
         }
 
         /// <summary>
@@ -891,9 +890,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], byte[]> remoteCallHandlerWithResult, RpcBufferOptions options) :
-            this(name, options)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, remoteCallHandlerWithResult: remoteCallHandlerWithResult)
         {
-            RemoteCallHandlerWithResult = remoteCallHandlerWithResult;
         }
 
         /// <summary>
@@ -922,9 +920,8 @@ namespace SharedMemory
         /// <exception cref="System.IO.IOException">This instance is the owner, and a buffer of the channel's name still exists, held
         /// open by an earlier opener.</exception>
         public RpcBuffer(string name, Func<ulong, byte[], Task<byte[]>> asyncRemoteCallHandlerWithResult, RpcBufferOptions options) :
-            this(name, options)
+            this(name, UnixFolderOf(options), BufferCapacityOf(options), RpcProtocol.V2, options.BufferNodeCount, asyncRemoteCallHandlerWithResult: asyncRemoteCallHandlerWithResult)
         {
-            AsyncRemoteCallHandlerWithResult = asyncRemoteCallHandlerWithResult;
         }
 
         /// <summary>
@@ -1007,9 +1004,12 @@ namespace SharedMemory
 
         /// <summary>
         /// The constructor that today's and the constructors with options share. <paramref name="unixFolder"/> is the folder that
-        /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's.
+        /// <see cref="RpcBufferOptions.UnixDirectory"/> names, ending in <c>/</c>, or null for today's. A constructor that takes a
+        /// handler passes it here, since a request can arrive as soon as this one starts reading the channel.
         /// </summary>
-        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount)
+        private RpcBuffer(string name, string unixFolder, int bufferCapacity, RpcProtocol protocolVersion, int bufferNodeCount,
+            Action<ulong, byte[]> remoteCallHandler = null, Func<ulong, byte[], Task> asyncRemoteCallHandler = null,
+            Func<ulong, byte[], byte[]> remoteCallHandlerWithResult = null, Func<ulong, byte[], Task<byte[]>> asyncRemoteCallHandlerWithResult = null)
         {
             if (bufferCapacity < 256) // min 256 bytes
             {
@@ -1138,10 +1138,19 @@ namespace SharedMemory
 
             this.msgBufferLength = Convert.ToInt32(this.bufferCapacity) - protocolLength;
 
+            // Before the read thread starts: a request it reads finds its handler
+            RemoteCallHandler = remoteCallHandler;
+            AsyncRemoteCallHandler = asyncRemoteCallHandler;
+            RemoteCallHandlerWithResult = remoteCallHandlerWithResult;
+            AsyncRemoteCallHandlerWithResult = asyncRemoteCallHandlerWithResult;
 
             Task readTask = new Task(ReadThread, TaskCreationOptions.LongRunning);
 
             readTask.Start();
+
+            Action<RpcBuffer> readStarted = ReadStarted;
+            if (readStarted != null)
+                readStarted(this);
         }
 
         object mutex = new object();

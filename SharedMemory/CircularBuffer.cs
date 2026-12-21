@@ -35,6 +35,9 @@ using System.Security.Permissions;
 using System.Text;
 using System.Threading;
 
+// Node and NodeHeader are obsolete for callers, and still the ring's layout: this file works on them throughout
+#pragma warning disable CS0618
+
 namespace SharedMemory
 {
     /// <summary>
@@ -77,11 +80,23 @@ namespace SharedMemory
         public int NodeBufferSize { get; private set; }
         
         /// <summary>
+        /// How many unread items this instance's writes have removed to make room, under
+        /// <see cref="CircularBufferFullMode.DropOldest"/>, since it was constructed.
+        /// </summary>
+        /// <remarks>The count is this instance's own: nothing is recorded in shared memory, so another instance of the same
+        /// buffer, in this process or another, does not see it. A reader that must notice a gap puts a sequence number in its
+        /// items. An empty item, which readers skip, is not counted.</remarks>
+        public long DroppedItemCount
+        {
+            get { return Interlocked.Read(ref _droppedItemCount); }
+        }
+
+        /// <summary>
         /// Event signaled when data has been written if the reading index has caught up to the writing index
         /// </summary>
         /// <remarks>Obsolete. Null on Linux and macOS, where the named events are not <see cref="EventWaitHandle"/>s. The buffer waits on and signals its own
-        /// event, so a handle a subclass assigns here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// event, so a handle a subclass assigns here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle DataExists
         {
             get { return _dataExistsHandle; }
@@ -92,8 +107,8 @@ namespace SharedMemory
         /// Event signaled when a node becomes available after reading if the writing index has caught up to the reading index
         /// </summary>
         /// <remarks>Obsolete. Null on Linux and macOS, where the named events are not <see cref="EventWaitHandle"/>s. The buffer waits on and signals its own
-        /// event, so a handle a subclass assigns here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// event, so a handle a subclass assigns here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle NodeAvailable
         {
             get { return _nodeAvailableHandle; }
@@ -107,13 +122,11 @@ namespace SharedMemory
         {
             get
             {
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
 #if NETCORE
                 return Marshal.SizeOf<NodeHeader>();
 #else
                 return Marshal.SizeOf(typeof(NodeHeader));
 #endif
-#pragma warning restore CS0618
             }
         }
 
@@ -170,6 +183,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="i"></param>
         /// <returns></returns>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* this[int i]
         {
             get
@@ -185,9 +200,7 @@ namespace SharedMemory
 
         #region Private field members
 
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
         private NodeHeader* _nodeHeader = null;
-#pragma warning restore CS0618
 
         // Where the node buffers start, read from NodeBufferOffset once each Open, when the node count is known. A node's buffer is
         // computed from it and the node's index, never read from the node's Offset (BufferAndRingSafety FR-010).
@@ -221,6 +234,43 @@ namespace SharedMemory
         /// posted item and before it looks at the item's size. Null outside tests.
         /// </summary>
         internal static Action<string> TryReadFoundAnItem;
+
+        // What this instance's writes do when no node is free, and how often a call looks again before its first wait: read from
+        // the options once, by the constructor
+        private readonly CircularBufferFullMode _fullMode;
+        private readonly int _spinCount;
+        // The items with at least one byte that this instance's writes have dropped
+        private long _droppedItemCount;
+
+        /// <summary>
+        /// What a reservation tells <see cref="RingStepped"/>. A call for one node that finds it at its first look tells
+        /// nothing; a batch tells <see cref="TookBatch"/> whenever it takes its nodes.
+        /// </summary>
+        internal enum RingStep
+        {
+            // A look found no free node to write, or nothing to read
+            FoundNothing,
+            // The call is about to wait for the buffer's event, having spun as often as it may
+            Waiting,
+            // A batch moved the node header's WriteStart or ReadStart, once
+            TookBatch,
+            // A write took the oldest item and returned its node unread
+            Dropped,
+            // A batch set the buffer's event as it was committed or released
+            SetEvent,
+        }
+
+        /// <summary>
+        /// For tests: called with the buffer's name at each <see cref="RingStep"/> of a reservation. Null outside tests.
+        /// </summary>
+        internal static Action<string, RingStep> RingStepped;
+
+        /// <summary>
+        /// For tests: the processors a call that may spin takes the machine to have. Null outside tests.
+        /// </summary>
+        internal static Func<int> RingProcessorCount;
+
+        private static readonly int ProcessorCount = Environment.ProcessorCount;
 
         // The fit limit of a reservation that takes whatever item comes: today's calls, and the TryRead calls that take any size
         private const int AnySize = int.MaxValue;
@@ -296,46 +346,68 @@ namespace SharedMemory
             public int NodeBufferSize;
         }
 
+#if NET40Plus
+        private const string NodeIsObsolete = "Use TryClaimForWriting and TryClaimForReading to work on a node's bytes in place. It will be removed in 3.0.";
+#else
+        private const string NodeIsObsolete = "Use Write(Func<IntPtr, int>, int) and Read(Func<IntPtr, int>, int) to work on a node's bytes in place. It will be removed in 3.0.";
+#endif
+
         /// <summary>
         /// Represents a node within the buffer's circular linked list
         /// </summary>
         /// <remarks>This structure is the same size on 32-bit and 64-bit architectures.</remarks>
         [StructLayout(LayoutKind.Sequential)]
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public struct Node
         {
             /// <summary>
             /// The next node.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public int Next;
 
             /// <summary>
             /// The previous node.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public int Prev;
 
             /// <summary>
             /// A flag used while returning a node for writing after having been read.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public volatile int DoneRead;
 
             /// <summary>
             /// A flag used while posting a node for reading after writing is completed.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public volatile int DoneWrite;
 
             /// <summary>
             /// Represents the offset relative to <see cref="SharedBuffer.BufferStartPtr"/> where the data for this node can be found.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public long Offset;
             
             /// <summary>
             /// Represents the index of the current node.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public int Index;
 
             /// <summary>
             /// Holds the number of bytes written into this node.
             /// </summary>
+            [Obsolete(NodeIsObsolete)]
+            [EditorBrowsable(EditorBrowsableState.Never)]
             public int AmountWritten;
         }
 
@@ -480,6 +552,20 @@ namespace SharedMemory
                 _requestedNodeBufferSize = nodeBufferSize;
             }
 
+            // Each read once: the value checked is the value the instance uses. Nothing is created or opened yet
+            var ringOptions = options as CircularBufferOptions;
+            if (ringOptions != null)
+            {
+                CircularBufferFullMode fullMode = ringOptions.FullMode;
+                if (fullMode != CircularBufferFullMode.Wait && fullMode != CircularBufferFullMode.Fail && fullMode != CircularBufferFullMode.DropOldest)
+                    throw new ArgumentOutOfRangeException("options", fullMode, "FullMode is not a CircularBufferFullMode value.");
+                int spinCount = ringOptions.SpinCount;
+                if (spinCount < 0)
+                    throw new ArgumentOutOfRangeException("options", spinCount, "SpinCount must be zero or more.");
+                _fullMode = fullMode;
+                _spinCount = spinCount;
+            }
+
 #if NETCORE
             // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
             // method, but not a subclass's methods for reflection to find by name.
@@ -566,9 +652,7 @@ namespace SharedMemory
                 NodeBufferSize = _requestedNodeBufferSize;
 
                 // Retrieve pointer to node header
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
                 _nodeHeader = (NodeHeader*)(BufferStartPtr + NodeHeaderOffset);
-#pragma warning restore CS0618
                 _nodeBufferOffset = NodeBufferOffset;
 
                 // Initialise nodes entries first: an opener takes a non-zero NodeCount to mean the buffer is ready
@@ -580,9 +664,7 @@ namespace SharedMemory
             else
             {
                 // Load the NodeHeader, waiting for the owner to finish initialising it, and check it before using it
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
                 _nodeHeader = (NodeHeader*)(BufferStartPtr + NodeHeaderOffset);
-#pragma warning restore CS0618
                 NodeCount = WaitForNodeCount();
                 NodeBufferSize = _nodeHeader->NodeBufferSize;
                 _nodeBufferOffset = NodeBufferOffset;
@@ -641,7 +723,6 @@ namespace SharedMemory
             if (!IsOwnerOfSharedMemory)
                 return;
 
-#pragma warning disable CS0618 // NodeHeader is obsolete for callers, and still the ring's layout
             NodeHeader header = new NodeHeader();
             header.ReadStart = 0;
             header.ReadEnd = 0;
@@ -650,7 +731,6 @@ namespace SharedMemory
             header.NodeBufferSize = NodeBufferSize;
             header.NodeCount = 0;
             base.Write<NodeHeader>(ref header, NodeHeaderOffset);
-#pragma warning restore CS0618
 
             // NodeCount goes last, with a full fence, so an opener that reads it non-zero also sees everything written before it
             Interlocked.Exchange(ref _nodeHeader->NodeCount, NodeCount);
@@ -718,6 +798,10 @@ namespace SharedMemory
             }
 
             _nodeHeader = null;
+#if NET40Plus
+            // No claim is live here, since each holds a lease on the mapping
+            _claimStamps = null;
+#endif
         }
 
         #endregion
@@ -734,6 +818,8 @@ namespace SharedMemory
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <remarks>The node is valid until the buffer is closed: a subclass that writes to it itself must post it before Close is called, on
         /// this thread or another.</remarks>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* GetNodeForWriting(int timeout)
         {
             // The caller holds no lease on the mapping, as before
@@ -803,8 +889,24 @@ namespace SharedMemory
         /// <exception cref="InvalidOperationException">An index in the node header is outside the node list.</exception>
         private Node* TakeNodeForWriting(int timeout, CancellationToken cancellationToken, out int index, out Reservation reservation)
         {
+            int count;
+            return TakeNodesForWriting(timeout, cancellationToken, 1, out index, out count, out reservation);
+        }
+
+        /// <summary>
+        /// <see cref="TakeNodeForWriting"/> for up to <paramref name="maxCount"/> nodes, taken with one compare-and-swap: the
+        /// first node, its index, and in <paramref name="count"/> how many were taken, at least one, the free nodes at the look
+        /// when there are fewer. When no node is free the call does what this instance's full mode says.
+        /// </summary>
+        /// <remarks>The node header's WriteStart is read before its ReadEnd. ReadEnd only moves forward, so one read late counts
+        /// too few free nodes; the other order could count too many, and move WriteStart onto ReadEnd.</remarks>
+        private Node* TakeNodesForWriting(int timeout, CancellationToken cancellationToken, int maxCount, out int index, out int count, out Reservation reservation)
+        {
             index = -1;
+            count = 0;
             long deadline = Deadline(timeout);
+            int spins = SpinsNotCounted;
+            int drops = 0;
             for (bool firstLook = true; ; firstLook = false)
             {
                 if (!EnterForLook(firstLook))
@@ -813,20 +915,32 @@ namespace SharedMemory
                     return null;
                 }
                 bool leased = false;
+                bool lookAgain, dropped;
                 NamedEvent nodeAvailable;
                 try
                 {
                     int blockIndex = HeaderIndex(_nodeHeader->WriteStart, "WriteStart");
                     Node* node = this[blockIndex];
                     int next = Next(blockIndex);
-                    if (next != HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd"))
+                    int readEnd = HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd");
+                    if (next != readEnd)
                     {
+                        int taken = 1;
+                        if (maxCount > 1)
+                        {
+                            // Every node up to the one before ReadEnd is free, and one node always stays free
+                            taken = Math.Min(maxCount, (readEnd - blockIndex - 1 + NodeCount) % NodeCount);
+                            next = After(blockIndex, taken);
+                        }
 #pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
                         if (Interlocked.CompareExchange(ref _nodeHeader->WriteStart, next, blockIndex) == blockIndex)
                         {
                             leased = true;
                             index = blockIndex;
+                            count = taken;
                             reservation = Reservation.Taken;
+                            if (maxCount > 1)
+                                Stepped(RingStep.TookBatch);
                             return node;
                         }
 #pragma warning restore 0420
@@ -841,6 +955,16 @@ namespace SharedMemory
                         reservation = Reservation.Closed;
                         return null;
                     }
+
+                    // No room: what the full mode says
+                    int full = WhenFull(readEnd, timeout, deadline, ref drops);
+                    if (full == FullGiveUp)
+                    {
+                        reservation = Reservation.TimedOut;
+                        return null;
+                    }
+                    lookAgain = full != FullWait;
+                    dropped = full == FullDropped;
                     nodeAvailable = _nodeAvailable;
                 }
                 finally
@@ -849,10 +973,243 @@ namespace SharedMemory
                         Exit();
                 }
 
-                // No room is available: wait for a reader to free a node, then look again
+                // A drop freed a node, or a reader took the item first: look again at once. A call that has just dropped an
+                // item goes on to write whatever its token says; another looks at the token first
+                if (lookAgain)
+                {
+                    if (!dropped)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    continue;
+                }
+
+                // No room is available: look again a few times if the options say so, then wait for a reader to free a node
+                if (spins != 0 && SpinBeforeWait(ref spins, timeout, deadline, cancellationToken))
+                    continue;
+                Stepped(RingStep.Waiting);
                 if (!WaitBeforeNextLook(nodeAvailable, timeout, deadline, cancellationToken, out reservation))
                     return null;
             }
+        }
+
+        // What WhenFull tells a write that found no free node
+        private const int FullWait = 0;
+        private const int FullLookAgain = 1;
+        private const int FullGiveUp = 2;
+        private const int FullDropped = 3;
+
+        /// <summary>
+        /// What a write does that has found no free node, on a buffer whose owner has not shut down, as this instance's
+        /// <see cref="CircularBufferFullMode"/> says. The caller holds a lease on the mapping.
+        /// </summary>
+        /// <param name="readEnd">The node header's ReadEnd as the caller's look read it, when the node after WriteStart was
+        /// that one.</param>
+        /// <param name="timeout">The call's timeout in milliseconds.</param>
+        /// <param name="deadline">The call's deadline, from <see cref="Deadline"/>.</param>
+        /// <param name="drops">How many nodes this call has dropped, which a drop adds one to.</param>
+        /// <returns><see cref="FullWait"/> to wait for a reader, within the call's timeout; <see cref="FullLookAgain"/> to look
+        /// again at once, since a node was freed or a reader took the item first; <see cref="FullDropped"/> to look again at
+        /// once, having dropped an item; <see cref="FullGiveUp"/> to return as at the timeout.</returns>
+        /// <remarks>
+        /// <para>A drop is one more reader: it takes the oldest item with the compare-and-swap a reader makes, so an item a
+        /// reader took first is the reader's, and returns its node unread. It drops only while no read is in progress, since
+        /// ReadEnd moves forward only over nodes returned in order: behind a reader part-way through an older item a drop would
+        /// free nothing, and the write waits for that reader instead.</para>
+        /// <para>Whether a read is in progress is judged against the ReadEnd the caller's look read, not one read again. ReadStart
+        /// and that ReadEnd then sat together from the look to the swap, so the buffer was still full when the item was taken; a
+        /// ReadEnd read again could match after a reader took and returned the oldest item, and a second item would go with a
+        /// node already free.</para>
+        /// <para>The node a drop frees goes to whichever writer takes it first, so one call may drop more than once. It drops at
+        /// most as many nodes as the buffer has, and after its first drop none past its deadline.</para>
+        /// </remarks>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private int WhenFull(int readEnd, int timeout, long deadline, ref int drops)
+        {
+            Stepped(RingStep.FoundNothing);
+            if (_fullMode == CircularBufferFullMode.Wait)
+                return FullWait;
+            if (_fullMode == CircularBufferFullMode.Fail)
+                return FullGiveUp;
+
+            int readStart = HeaderIndex(_nodeHeader->ReadStart, "ReadStart");
+            if (readStart != readEnd || readStart == HeaderIndex(_nodeHeader->WriteEnd, "WriteEnd"))
+            {
+                // A read is in progress, or writers hold every node: wait. But a ReadEnd that has moved since the look is a
+                // node freed since then, by a reader or by another writer's drop: look again at once, within the timeout
+                return HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd") != readEnd ? LookAgainInTime(timeout, deadline) : FullWait;
+            }
+            if (drops >= NodeCount || (drops > 0 && timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline))
+                return FullGiveUp;
+
+            Node* node = this[readStart];
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            if (Interlocked.CompareExchange(ref _nodeHeader->ReadStart, Next(readStart), readStart) != readStart)
+                return LookAgainInTime(timeout, deadline);
+#pragma warning restore 0420
+
+            // An empty node, from a write that failed or wrote nothing, is no item
+            bool item = Clamp(node->AmountWritten) != 0;
+            ReturnDroppedNode(node);
+            drops++;
+            if (item)
+                Interlocked.Increment(ref _droppedItemCount);
+            Stepped(RingStep.Dropped);
+            return FullDropped;
+        }
+
+        /// <summary>
+        /// <see cref="FullLookAgain"/> while the call has time left; <see cref="FullWait"/> once its deadline has passed, where
+        /// the wait ends the call. Other writers and readers could otherwise keep a call looking past its timeout.
+        /// </summary>
+        private static int LookAgainInTime(int timeout, long deadline)
+        {
+            return timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline ? FullWait : FullLookAgain;
+        }
+
+        /// <summary>
+        /// <see cref="ReturnNode"/> for a node that a drop took: makes it available for writing without setting the "node
+        /// available" event for it.
+        /// </summary>
+        /// <remarks>The write that dropped the item takes the node itself at its next look. Setting the event first would
+        /// hand the node to a second writer waiting on it, time after time, while this one dropped again for each. The event
+        /// is still set for a node past the dropped one, which a reader returned and this walk frees. A subclass that
+        /// overrides <see cref="ReturnNode"/> is given the node, as it is given the node of a read.</remarks>
+        private void ReturnDroppedNode(Node* node)
+        {
+            if (Overrides(ref _overridesReturnNode, "ReturnNode"))
+            {
+                ReturnNode(node);
+                return;
+            }
+
+            node->AmountWritten = 0;
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            Interlocked.Exchange(ref node->DoneRead, 1);
+
+            bool writerAtTheBoundary = false;
+            for (int freed = 0; ; )
+            {
+                int blockIndex = HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd");
+                node = this[blockIndex];
+                if (Interlocked.CompareExchange(ref node->DoneRead, 0, 1) != 1)
+                    break;
+
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // The flag was the node's next return, made before ReadEnd came round to it: give it back
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
+
+                // The first node freed is the dropped one, unless another reader's walk freed it first: then the event is
+                // not set for the next node either, and a writer waiting for it looks again within its slice
+                if (freed++ > 0 && Prev(blockIndex) == HeaderIndex(_nodeHeader->WriteStart, "WriteStart"))
+                    writerAtTheBoundary = true;
+            }
+#pragma warning restore 0420
+
+            if (writerAtTheBoundary)
+                _nodeAvailable.Set();
+        }
+
+        // Whether this instance's type overrides ReturnNode: 0 until a batch or a drop first asks, then 1 for no and 2 for yes
+        private int _overridesReturnNode;
+
+        /// <summary>
+        /// Whether this instance's type overrides <see cref="PostNode"/> or <see cref="ReturnNode"/>, asked once and kept in
+        /// <paramref name="known"/>.
+        /// </summary>
+        private bool Overrides(ref int known, string methodName)
+        {
+            int overrides = known;
+            if (overrides == 0)
+            {
+                overrides = 1;
+                if (GetType() != typeof(CircularBuffer))
+                {
+#if NET10_0_OR_GREATER
+                    // Asked of a delegate, as the constructor asks for the reservations
+                    NodeDelegate method = methodName == "PostNode" ? new NodeDelegate(PostNode) : new NodeDelegate(ReturnNode);
+                    if (method.Method.DeclaringType != typeof(CircularBuffer))
+                        overrides = 2;
+#else
+                    for (Type type = GetType(); type != typeof(CircularBuffer) && overrides == 1; type = type.BaseType)
+                    {
+                        MethodInfo method = type.GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, new[] { typeof(Node*) }, null);
+                        if (method != null && method.GetBaseDefinition().DeclaringType == typeof(CircularBuffer))
+                            overrides = 2;
+                    }
+#endif
+                }
+                known = overrides;
+            }
+            return overrides == 2;
+        }
+
+#if NET10_0_OR_GREATER
+        private delegate void NodeDelegate(Node* node);
+#endif
+
+        // A call's spins before it has found nothing for the first time, when its budget is counted
+        private const int SpinsNotCounted = -1;
+
+        /// <summary>
+        /// One pause of a call that has found nothing and has not waited yet, when the options' spin count allows one: the call
+        /// then looks again in place of waiting. The pauses double from 1 to 64 iterations.
+        /// </summary>
+        /// <param name="spins">The looks the call may still make before its first wait: <see cref="SpinsNotCounted"/> at its
+        /// first miss, and 0 once it has made them all, which it stays at however long the call then waits.</param>
+        /// <param name="timeout">The call's timeout in milliseconds. A call with a timeout of 0 never waits, so it never spins.</param>
+        /// <param name="deadline">The call's deadline, from <see cref="Deadline"/>, which ends the spinning.</param>
+        /// <param name="cancellationToken">A Try call's token, looked at after the last pause, or at the deadline.</param>
+        /// <returns>true to look again; false to wait.</returns>
+        /// <exception cref="OperationCanceledException">The token was cancelled by the end of the last pause.</exception>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private bool SpinBeforeWait(ref int spins, int timeout, long deadline, CancellationToken cancellationToken)
+        {
+            if (spins == SpinsNotCounted)
+            {
+                // On one processor nothing can change while this thread spins
+                spins = 0;
+                if (_spinCount > 0 && (timeout > 0 || timeout == Timeout.Infinite))
+                {
+                    Func<int> processors = RingProcessorCount;
+                    if ((processors != null ? processors() : ProcessorCount) > 1)
+                        spins = _spinCount;
+                }
+            }
+            if (spins == 0)
+                return false;
+            if (timeout > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= deadline)
+            {
+                spins = 0;
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            int made = _spinCount - spins;
+            Thread.SpinWait(made < 6 ? 1 << made : 64);
+            if (--spins == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            return true;
+        }
+
+        /// <summary>
+        /// Tells a test's <see cref="RingStepped"/> what a reservation has just done.
+        /// </summary>
+        private void Stepped(RingStep step)
+        {
+            Action<string, RingStep> stepped = RingStepped;
+            if (stepped != null)
+                stepped(Name, step);
+        }
+
+        /// <summary>
+        /// The node <paramref name="count"/> nodes after node <paramref name="index"/> in the ring, for a count up to the node count.
+        /// </summary>
+        private int After(int index, int count)
+        {
+            index += count;
+            return index >= NodeCount ? index - NodeCount : index;
         }
 
         /// <summary>
@@ -941,6 +1298,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="node">An unsafe pointer to the node to return</param>
         /// <exception cref="InvalidOperationException">An index in the node header is outside the node list.</exception>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual void PostNode(Node* node)
         {
             // Set the write flag for this node (the node is reserved so no need for locks). The exchange is a full fence: the node's
@@ -966,7 +1325,13 @@ namespace SharedMemory
                 }
 
                 // Move the pointer one forward
-                Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // WriteEnd moved on between its read and the flag's swap, so the flag was not for that pass: it is the node's
+                    // next post, made before WriteEnd came round to it. Give it back, or WriteEnd would stop there for good
+                    Interlocked.Exchange(ref node->DoneWrite, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                 // Signal the "data exists" event if read threads are waiting
@@ -1033,7 +1398,7 @@ namespace SharedMemory
         /// <param name="startIndex">The index within the buffer to start writing from</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written</returns>
-        /// <remarks>The maximum number of bytes that can be written is the minimum of the length of <paramref name="source"/> and <see cref="NodeBufferSize"/>.</remarks>
+        /// <remarks>The maximum number of bytes that can be written is the minimum of the length of <paramref name="source"/> and <see cref="NodeBufferSize"/>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is negative or greater than the length of <paramref name="source"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
@@ -1070,7 +1435,7 @@ namespace SharedMemory
         /// <param name="startIndex">The index within the buffer to start writing from</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of elements written</returns>
-        /// <remarks>The maximum number of elements that can be written is the minimum of the length of <paramref name="source"/> subtracted by <paramref name="startIndex"/> and <see cref="NodeBufferSize"/> divided by <code>FastStructure.SizeOf&gt;T&lt;()</code>.</remarks>        
+        /// <remarks>The maximum number of elements that can be written is the minimum of the length of <paramref name="source"/> subtracted by <paramref name="startIndex"/> and <see cref="NodeBufferSize"/> divided by <code>FastStructure.SizeOf&gt;T&lt;()</code>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>        
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is negative or greater than the length of <paramref name="source"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
@@ -1111,6 +1476,7 @@ namespace SharedMemory
         /// <param name="source">The structure to be written</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written - larger than 0 if successful</returns>
+        /// <remarks>What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentOutOfRangeException">If the size of the <typeparamref name="T"/> structure is larger than <see cref="NodeBufferSize"/>.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite{T}(ref T, TimeSpan, CancellationToken)"/>
@@ -1148,7 +1514,7 @@ namespace SharedMemory
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available (default 1000ms)</param>
         /// <param name="length">The number of bytes to attempt to write</param>
         /// <returns>The number of bytes written</returns>
-        /// <remarks>The maximum number of bytes that can be written is the minimum of <paramref name="length"/> and <see cref="NodeBufferSize"/>.</remarks>        
+        /// <remarks>The maximum number of bytes that can be written is the minimum of <paramref name="length"/> and <see cref="NodeBufferSize"/>. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>        
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite(IntPtr, int, TimeSpan, CancellationToken)"/>
@@ -1184,7 +1550,7 @@ namespace SharedMemory
         /// The provided function should return the number of bytes written.</param>
         /// <param name="timeout">The maximum number of milliseconds to wait for a node to become available for writing (default 1000ms)</param>
         /// <returns>The number of bytes written: what <paramref name="writeFunc"/> returned, limited to 0 to <see cref="NodeBufferSize"/></returns>
-        /// <remarks>The pointer stays valid until <paramref name="writeFunc"/> returns, even if the buffer is closed meanwhile.</remarks>
+        /// <remarks>The pointer stays valid until <paramref name="writeFunc"/> returns, even if the buffer is closed meanwhile. What the call does when no node is free follows this instance's <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="writeFunc"/> is null.</exception>
         /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
         /// <seealso cref="TryWrite(Func{IntPtr, int, int}, out int, TimeSpan, CancellationToken)"/>
@@ -1273,7 +1639,8 @@ namespace SharedMemory
         /// the wait: 10 ms, or a tick of the system timer where that is longer (about 15.6 ms on Windows by default). Once the call
         /// has a node, it writes the item and returns <see cref="CircularBufferStatus.Ok"/>, whatever the token does meanwhile.
         /// After the owner has shut down, a write that finds a free node still writes, as <see cref="Write{T}(T[], int, int)"/>
-        /// does.</remarks>
+        /// does. What the call does when no node is free follows this instance's
+        /// <see cref="CircularBufferOptions.FullMode"/>: by default it waits, up to <paramref name="timeout"/>.</remarks>
         public CircularBufferStatus TryWrite<T>(T[] source, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
             where T : struct
         {
@@ -1660,6 +2027,8 @@ namespace SharedMemory
         /// <remarks>An empty node, from a write that failed or wrote nothing, is never returned: it is returned for writing unread, and the
         /// call goes on to the next node. The node is valid until the buffer is closed: a subclass that reads it itself must return it before
         /// Close is called, on this thread or another.</remarks>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual Node* GetNodeForReading(int timeout)
         {
             // The caller holds no lease on the mapping, as before
@@ -1729,10 +2098,26 @@ namespace SharedMemory
         /// without having looked at it (the ring's ABA hazard). <paramref name="amount"/> is always the size of the item taken.</remarks>
         private Node* TakeNodeForReading(int timeout, CancellationToken cancellationToken, int fitLimit, out int index, out Reservation reservation, out int amount)
         {
+            int count;
+            return TakeNodesForReading(timeout, cancellationToken, fitLimit, 1, out index, out count, out reservation, out amount);
+        }
+
+        /// <summary>
+        /// <see cref="TakeNodeForReading"/> for up to <paramref name="maxCount"/> items, taken with one compare-and-swap: the
+        /// first item's node, its index and its bytes, and in <paramref name="count"/> how many were taken, at least one. The
+        /// items are the posted ones from the next on, up to the first empty node; an empty node that comes first is taken
+        /// alone and returned unread, as a single read skips one.
+        /// </summary>
+        /// <remarks>The node header's ReadStart is read before its WriteEnd. WriteEnd only moves forward, so one read late
+        /// counts too few items; the other order could count a node that is not posted.</remarks>
+        private Node* TakeNodesForReading(int timeout, CancellationToken cancellationToken, int fitLimit, int maxCount, out int index, out int count, out Reservation reservation, out int amount)
+        {
             index = -1;
+            count = 0;
             amount = 0;
             long deadline = Deadline(timeout);
             int skips = 0;
+            int spins = SpinsNotCounted;
             for (bool firstLook = true; ; firstLook = false)
             {
                 if (!EnterForLook(firstLook))
@@ -1747,7 +2132,8 @@ namespace SharedMemory
                 {
                     int blockIndex = HeaderIndex(_nodeHeader->ReadStart, "ReadStart");
                     Node* node = this[blockIndex];
-                    if (blockIndex != HeaderIndex(_nodeHeader->WriteEnd, "WriteEnd"))
+                    int writeEnd = HeaderIndex(_nodeHeader->WriteEnd, "WriteEnd");
+                    if (blockIndex != writeEnd)
                     {
                         if (fitLimit < NodeBufferSize)
                         {
@@ -1775,20 +2161,31 @@ namespace SharedMemory
                                 looked(Name);
                         }
 
+                        int next = Next(blockIndex);
+                        int taken = 1;
+                        if (maxCount > 1)
+                        {
+                            taken = ItemsToTake(blockIndex, writeEnd, maxCount);
+                            next = After(blockIndex, taken);
+                        }
 #pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
-                        if (Interlocked.CompareExchange(ref _nodeHeader->ReadStart, Next(blockIndex), blockIndex) != blockIndex)
+                        if (Interlocked.CompareExchange(ref _nodeHeader->ReadStart, next, blockIndex) != blockIndex)
                         {
                             // Another thread has already acquired this node for reading, try again
                             continue;
                         }
 #pragma warning restore 0420
 
+                        // More than one node is taken only when the first held an item at the look
                         amount = Clamp(node->AmountWritten);
-                        if (amount != 0)
+                        if (amount != 0 || taken > 1)
                         {
                             leased = true;
                             index = blockIndex;
+                            count = taken;
                             reservation = Reservation.Taken;
+                            if (maxCount > 1)
+                                Stepped(RingStep.TookBatch);
                             return node;
                         }
 
@@ -1804,6 +2201,7 @@ namespace SharedMemory
                             reservation = Reservation.Closed;
                             return null;
                         }
+                        Stepped(RingStep.FoundNothing);
                         dataExists = _dataExists;
                     }
                 }
@@ -1826,10 +2224,30 @@ namespace SharedMemory
                     continue;
                 }
 
-                // No data is available: wait for a writer to post a node, then look again
+                // No data is available: look again a few times if the options say so, then wait for a writer to post a node
+                if (spins != 0 && SpinBeforeWait(ref spins, timeout, deadline, cancellationToken))
+                    continue;
+                Stepped(RingStep.Waiting);
                 if (!WaitBeforeNextLook(dataExists, timeout, deadline, cancellationToken, out reservation))
                     return null;
             }
+        }
+
+        /// <summary>
+        /// How many nodes a read of up to <paramref name="maxCount"/> items takes: the posted nodes from
+        /// <paramref name="first"/> up to <paramref name="writeEnd"/> that hold an item, stopping before an empty one; or 1 when
+        /// the first node is empty, which is then taken alone.
+        /// </summary>
+        private int ItemsToTake(int first, int writeEnd, int maxCount)
+        {
+            int items = 0;
+            for (int i = first; i != writeEnd && items < maxCount; i = Next(i))
+            {
+                if (Clamp(this[i]->AmountWritten) == 0)
+                    break;
+                items++;
+            }
+            return items == 0 ? 1 : items;
         }
 
         /// <summary>
@@ -1850,6 +2268,8 @@ namespace SharedMemory
         /// </summary>
         /// <param name="node">An unsafe pointer to the node to be returned</param>
         /// <exception cref="InvalidOperationException">An index in the node header is outside the node list.</exception>
+        [Obsolete(NodeIsObsolete)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
         protected virtual void ReturnNode(Node* node)
         {
             // Keep it clean and reset AmountWritten to prepare it for next Write, while the node is still this reader's: once the flag
@@ -1878,7 +2298,12 @@ namespace SharedMemory
                 }
 
                 // Move the pointer forward one node
-                Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // As in PostNode: the flag was the node's next return, made before ReadEnd came round to it
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                // If a writer thread is waiting on "node available" signal the event
@@ -2132,8 +2557,8 @@ namespace SharedMemory
         /// and the next item's length when the item holds at least one whole element. An item shorter than one element holds
         /// none, so it fits any destination, an empty one included: the call returns <see cref="CircularBufferStatus.Ok"/> with a
         /// length of 0 and takes the item.</para>
-        /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which a buffer with one
-        /// reader never meets: with more than one reader, a call that has looked at the next item and is paused before it takes it,
+        /// <para>The item stays for <see cref="CircularBufferStatus.TooSmall"/> in every case but one race, which needs a second
+        /// reader, or a writer with <see cref="CircularBufferFullMode.DropOldest"/>, which takes items as a reader does: a call that has looked at the next item and is paused before it takes it,
         /// while the other readers and the writers go all the way round the buffer, takes the item that is then in that node. If
         /// that item does not fit, the call copies the elements that do, returns <see cref="CircularBufferStatus.TooSmall"/> with
         /// the item's length, and the rest of the item is lost, as with <see cref="Read{T}(T[], int, int)"/>.</para>
@@ -2525,5 +2950,686 @@ namespace SharedMemory
 #endif
 
         #endregion
+
+#if NET40Plus
+        #region Claims
+
+        // Which claims are live: one stamp per node, 0 for a node with no live claim. Made by the first claim, and dropped as the
+        // mapping is released. A claim is a value that can be copied, so whether it is live is kept here and not in the claim:
+        // the first finish swaps the node's stamp back to 0, and a later one, through the claim or a copy, finds another stamp.
+        private int[] _claimStamps;
+        // The stamp of the last claim made. A claim's stamp is the next value that is not 0
+        private int _lastClaimStamp;
+
+        /// <summary>
+        /// For tests: sets the stamp of the last claim made, so that the next claims' stamps follow it.
+        /// </summary>
+        internal void SetLastClaimStamp(int stamp)
+        {
+            Interlocked.Exchange(ref _lastClaimStamp, stamp);
+        }
+
+        /// <summary>
+        /// Reserves the next free node for the caller to write one item into, in place.
+        /// </summary>
+        /// <param name="claim">The node, for <see cref="CircularBufferStatus.Ok"/>: write the item into its bytes, then call
+        /// <see cref="CircularBufferWriteClaim.Commit"/> with the item's length, or <see cref="CircularBufferWriteClaim.Abort"/>.
+        /// Otherwise a claim that was never made.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the node claimed; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was claimed.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The item is written straight into the buffer's memory, with no copy. The arguments are checked first, then the
+        /// token, before anything waits, as <see cref="TryWrite{T}(T[], TimeSpan, CancellationToken)"/> does.</para>
+        /// <para>Finish every claim, with <see cref="CircularBufferWriteClaim.Commit"/>,
+        /// <see cref="CircularBufferWriteClaim.Abort"/> or <see cref="CircularBufferWriteClaim.Dispose"/>. Until then the node is
+        /// the claim's: items written after it cannot be read, and once the buffer comes round to it writers find no room. An
+        /// aborted claim leaves an empty item, which readers skip; a reader using a version before 2.4.0 returns 0 for one.</para>
+        /// <para>A claim keeps the buffer's memory mapped until it is finished. <see cref="SharedBuffer.Close"/> on this instance
+        /// returns at once meanwhile, the node's bytes stay valid, and <see cref="CircularBufferWriteClaim.Commit"/> still makes
+        /// the item available to the other instances. A claim that is never finished keeps the memory mapped for the life of the
+        /// process.</para>
+        /// <para>A claim meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A write claim may then
+        /// hold a node while the buffer is full, one a reader may still be reading. If two live claims are given the same node
+        /// this way, the first is no longer live: its <see cref="CircularBufferWriteClaim.Commit"/> throws
+        /// <see cref="InvalidOperationException"/>, its <see cref="CircularBufferWriteClaim.Abort"/> does nothing, and this
+        /// instance's memory stays mapped until the process ends.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimForWriting(out CircularBufferWriteClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            claim = default(CircularBufferWriteClaim);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForWriting)
+                throw ReservesNodesItself("GetNodeForWriting", "TryClaimForWriting", "Write");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index;
+            Reservation reservation;
+            Node* node = TakeNodeForWriting(milliseconds, cancellationToken, out index, out reservation);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no claim to finish: post the node empty
+                if (stamp == 0)
+                    PostAndExit(node, 0);
+            }
+            claim = new CircularBufferWriteClaim(this, index, stamp, NodeBufferSize);
+            return CircularBufferStatus.Ok;
+        }
+
+        /// <summary>
+        /// Takes the next item for the caller to read in place.
+        /// </summary>
+        /// <param name="claim">The item, for <see cref="CircularBufferStatus.Ok"/>: read its bytes,
+        /// <see cref="CircularBufferReadClaim.Length"/> of them, then call <see cref="CircularBufferReadClaim.Release"/>.
+        /// Otherwise a claim that was never made.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the item claimed, which is then gone from the buffer;
+        /// <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited. Never <see cref="CircularBufferStatus.TooSmall"/>: a claim takes an item
+        /// of any size.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is below zero and not
+        /// <c>Timeout.InfiniteTimeSpan</c>, or over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was claimed, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The item is read where it lies in the buffer's memory, with no copy. The arguments are checked first, then the
+        /// token, before anything waits, and empty items are skipped, as
+        /// <see cref="TryRead{T}(T[], out int, TimeSpan, CancellationToken)"/> does.</para>
+        /// <para>Finish every claim, with <see cref="CircularBufferReadClaim.Release"/> or
+        /// <see cref="CircularBufferReadClaim.Dispose"/>. Until then the node is the claim's: it cannot be written again, and
+        /// once the buffer comes round to it writers find no room. The item cannot be put back for another reader.</para>
+        /// <para>A claim keeps the buffer's memory mapped until it is released. <see cref="SharedBuffer.Close"/> on this instance
+        /// returns at once meanwhile, and the item's bytes stay readable. A claim that is never released keeps the memory mapped
+        /// for the life of the process.</para>
+        /// <para>A claim meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its node, while the others go exactly once
+        /// round the buffer, takes a node on a buffer that is no longer as it looked, and cannot tell. A read claim may then
+        /// hold a node that no writer has finished, and gives what the node holds. If two live claims are given the same node
+        /// this way, the first is no longer live: its <see cref="CircularBufferReadClaim.Release"/> does nothing, and this
+        /// instance's memory stays mapped until the process ends.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimForReading(out CircularBufferReadClaim claim, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            claim = default(CircularBufferReadClaim);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForReading)
+                throw ReservesNodesItself("GetNodeForReading", "TryClaimForReading", "Read");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index, amount;
+            Reservation reservation;
+            Node* node = TakeNodeForReading(milliseconds, cancellationToken, AnySize, out index, out reservation, out amount);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no claim to finish: return the node
+                if (stamp == 0)
+                    ReturnAndExit(node);
+            }
+            claim = new CircularBufferReadClaim(this, index, stamp, amount);
+            return CircularBufferStatus.Ok;
+        }
+
+        /// <summary>
+        /// Marks node <paramref name="index"/>, which the caller has reserved and holds a lease for, as a live claim's.
+        /// </summary>
+        /// <returns>The claim's stamp, never 0.</returns>
+        private int StampClaim(int index)
+        {
+            int[] stamps = _claimStamps;
+            if (stamps == null)
+            {
+                // Two first claims agree on one array
+                int[] made = new int[NodeCount];
+                stamps = Interlocked.CompareExchange(ref _claimStamps, made, null) ?? made;
+            }
+
+            int stamp;
+            do
+                stamp = Interlocked.Increment(ref _lastClaimStamp);
+            while (stamp == 0); // 0 is a node with no live claim, so the counter skips it when it wraps
+
+            // The node is this claim's alone, so nothing else writes its stamp until the claim is finished
+            Interlocked.Exchange(ref stamps[index], stamp);
+            return stamp;
+        }
+
+        /// <summary>
+        /// Whether the claim on node <paramref name="index"/> with this stamp is live: made, and not finished.
+        /// </summary>
+        private bool ClaimIsLive(int index, int stamp)
+        {
+            int[] stamps = _claimStamps;
+            return stamp != 0 && stamps != null && index < stamps.Length && Interlocked.CompareExchange(ref stamps[index], stamp, stamp) == stamp;
+        }
+
+        /// <summary>
+        /// Finishes the claim on node <paramref name="index"/> with this stamp, once: the caller then posts or returns the node
+        /// and releases the claim's lease.
+        /// </summary>
+        /// <returns>false if the claim is not live, and there is nothing to do.</returns>
+        private bool EndClaim(int index, int stamp)
+        {
+            int[] stamps = _claimStamps;
+            return stamp != 0 && stamps != null && index < stamps.Length && Interlocked.CompareExchange(ref stamps[index], 0, stamp) == stamp;
+        }
+
+        /// <summary>
+        /// Where a live claim's node's bytes start.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        internal IntPtr ClaimPointer(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            return new IntPtr(BufferStartPtr + NodeBufferPosition(index));
+        }
+
+#if SPANS
+        /// <summary>
+        /// The first <paramref name="length"/> bytes of a live claim's node.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        internal Span<byte> ClaimSpan(int index, int stamp, int length)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            return new Span<byte>(BufferStartPtr + NodeBufferPosition(index), length);
+        }
+#endif
+
+        /// <summary>
+        /// Posts a write claim's node with <paramref name="length"/> bytes, and releases the claim's lease.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The claim is finished.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is outside 0 to
+        /// <see cref="NodeBufferSize"/>; the claim stays live.</exception>
+        internal void CommitClaim(int index, int stamp, int length)
+        {
+            if (!ClaimIsLive(index, stamp))
+                throw ClaimFinished();
+            if (length < 0 || length > NodeBufferSize)
+                throw CommitLengthOutOfRange(length);
+            Node* node = this[index];
+            if (!EndClaim(index, stamp))
+                throw ClaimFinished();
+            PostAndExit(node, length);
+        }
+
+        /// <summary>
+        /// Posts a write claim's node empty and releases the claim's lease, unless the claim is finished.
+        /// </summary>
+        internal void AbortClaim(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                return;
+            Node* node = this[index];
+            if (EndClaim(index, stamp))
+                PostAndExit(node, 0);
+        }
+
+        /// <summary>
+        /// Returns a read claim's node for writing and releases the claim's lease, unless the claim is finished.
+        /// </summary>
+        internal void ReleaseClaim(int index, int stamp)
+        {
+            if (!ClaimIsLive(index, stamp))
+                return;
+            Node* node = this[index];
+            if (EndClaim(index, stamp))
+                ReturnAndExit(node);
+        }
+
+        /// <summary>
+        /// Reserves up to <paramref name="maxCount"/> free nodes in one step, at least one, for the caller to write an item into
+        /// each, in place.
+        /// </summary>
+        /// <param name="maxCount">The most nodes to reserve, from 1 to <see cref="NodeCount"/> - 1.</param>
+        /// <param name="batch">The nodes, for <see cref="CircularBufferStatus.Ok"/>: <see cref="CircularBufferWriteBatch.Count"/>
+        /// of them, which is the free nodes there were when that is fewer than <paramref name="maxCount"/>. Write an item into
+        /// each, give each its length with <see cref="CircularBufferWriteBatch.SetLength"/>, then call
+        /// <see cref="CircularBufferWriteBatch.Commit"/> or <see cref="CircularBufferWriteBatch.Abort"/>. Otherwise a batch that
+        /// was never made.</param>
+        /// <param name="timeout">How long to wait for a free node, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds. The call waits for the first free node only, never for <paramref name="maxCount"/>
+        /// of them.</param>
+        /// <param name="cancellationToken">Cancels the wait for a free node.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the nodes reserved; <see cref="CircularBufferStatus.TimedOut"/>
+        /// if no node was free by the timeout; <see cref="CircularBufferStatus.Closed"/> if no node is free and the owner has shut
+        /// the buffer down, or this instance was closed while the call waited.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxCount"/> is below 1 or over
+        /// <see cref="NodeCount"/> - 1. -or- <paramref name="timeout"/> is below zero and not <c>Timeout.InfiniteTimeSpan</c>, or
+        /// over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForWriting"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was reserved.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The nodes are reserved together, and <see cref="CircularBufferWriteBatch.Commit"/> makes the items available
+        /// in order and wakes a waiting reader once, where as many single writes reserve one by one and may each wake a
+        /// reader. A second reader that is waiting finds its item when it next looks, within about 10 ms.</para>
+        /// <para>Finish every batch, with <see cref="CircularBufferWriteBatch.Commit"/>,
+        /// <see cref="CircularBufferWriteBatch.Abort"/> or <see cref="CircularBufferWriteBatch.Dispose"/>. Until then its nodes
+        /// are the batch's, as a node is a claim's: see
+        /// <see cref="TryClaimForWriting(out CircularBufferWriteClaim, TimeSpan, CancellationToken)"/>, whose remarks on
+        /// <see cref="SharedBuffer.Close"/> and on an aborted claim hold for a batch too. An item that is never given a length
+        /// is left empty, and readers skip it.</para>
+        /// <para>A batch meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its nodes, while the others go exactly once
+        /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. Where a single call then
+        /// holds one node it should not, a batch may hold up to <paramref name="maxCount"/>.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimBatchForWriting(int maxCount, out CircularBufferWriteBatch batch, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            batch = default(CircularBufferWriteBatch);
+            if (maxCount < 1 || maxCount > NodeCount - 1)
+                throw MaxCountOutOfRange(maxCount);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForWriting)
+                throw ReservesNodesItself("GetNodeForWriting", "TryClaimBatchForWriting", "Write");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index, count;
+            Reservation reservation;
+            Node* node = TakeNodesForWriting(milliseconds, cancellationToken, maxCount, out index, out count, out reservation);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                // An item that is never given a length is empty
+                for (int i = 0; i < count; i++)
+                    this[After(index, i)]->AmountWritten = 0;
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no batch to finish: post the nodes empty
+                if (stamp == 0)
+                    PostNodesAndExit(index, count, true);
+            }
+            batch = new CircularBufferWriteBatch(this, index, count, stamp, NodeBufferSize);
+            return CircularBufferStatus.Ok;
+        }
+
+        /// <summary>
+        /// Takes up to <paramref name="maxCount"/> items in one step, at least one, for the caller to read in place.
+        /// </summary>
+        /// <param name="maxCount">The most items to take, from 1 to <see cref="NodeCount"/> - 1.</param>
+        /// <param name="batch">The items, for <see cref="CircularBufferStatus.Ok"/>: <see cref="CircularBufferReadBatch.Count"/>
+        /// of them, in the order they were written. Read each where it lies, then call
+        /// <see cref="CircularBufferReadBatch.Release"/>. Otherwise a batch that was never made.</param>
+        /// <param name="timeout">How long to wait for an item, for the whole call: <see cref="TimeSpan.Zero"/> to look once,
+        /// <c>Timeout.InfiniteTimeSpan</c> (-1 ms) to wait without limit, or up to <see cref="int.MaxValue"/> milliseconds,
+        /// truncated to whole milliseconds. The call waits for the first item only, never for <paramref name="maxCount"/> of
+        /// them.</param>
+        /// <param name="cancellationToken">Cancels the wait for an item.</param>
+        /// <returns><see cref="CircularBufferStatus.Ok"/> with the items taken, which are then gone from the buffer;
+        /// <see cref="CircularBufferStatus.TimedOut"/> if nothing came to read by the timeout;
+        /// <see cref="CircularBufferStatus.Closed"/> if nothing is left to read and the owner has shut the buffer down, or this
+        /// instance was closed while the call waited. Never <see cref="CircularBufferStatus.TooSmall"/>: a batch takes items
+        /// of any size.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxCount"/> is below 1 or over
+        /// <see cref="NodeCount"/> - 1. -or- <paramref name="timeout"/> is below zero and not <c>Timeout.InfiniteTimeSpan</c>, or
+        /// over <see cref="int.MaxValue"/> milliseconds.</exception>
+        /// <exception cref="NotSupportedException">This instance's type overrides <see cref="GetNodeForReading"/>, which takes an
+        /// <see cref="int"/> timeout and no token.</exception>
+        /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call, or
+        /// while it waited. Nothing was taken, and an item waiting is still in the buffer.</exception>
+        /// <exception cref="ObjectDisposedException">This instance was closed before the call.</exception>
+        /// <exception cref="InvalidOperationException">The buffer is damaged: an index in its node header is outside the node list.</exception>
+        /// <remarks>
+        /// <para>The batch holds the items that were there when the call looked, up to <paramref name="maxCount"/>, and stops
+        /// before an empty item, which the next call skips. So every item in a batch has at least one byte.
+        /// <see cref="CircularBufferReadBatch.Release"/> returns the nodes together and wakes a waiting writer once.</para>
+        /// <para>Finish every batch, with <see cref="CircularBufferReadBatch.Release"/> or
+        /// <see cref="CircularBufferReadBatch.Dispose"/>. Until then its nodes are the batch's, as a node is a claim's: see
+        /// <see cref="TryClaimForReading(out CircularBufferReadClaim, TimeSpan, CancellationToken)"/>, whose remarks on
+        /// <see cref="SharedBuffer.Close"/> hold for a batch too. The items cannot be put back for another reader.</para>
+        /// <para>A batch meets the one race the buffer's other calls meet. A buffer with one writer and one reader meets it only when
+        /// the writer uses <see cref="CircularBufferFullMode.DropOldest"/>, since such a write takes items as a reader does. A call that has looked at the buffer and is paused before it takes its items, while the others go exactly once
+        /// round the buffer, takes nodes on a buffer that is no longer as it looked, and cannot tell. A batch may then hold up
+        /// to <paramref name="maxCount"/> nodes that no writer has finished, and gives what each holds, which can be nothing:
+        /// <see cref="CircularBufferReadBatch.GetLength"/> is then 0.</para>
+        /// </remarks>
+        public CircularBufferStatus TryClaimBatchForReading(int maxCount, out CircularBufferReadBatch batch, TimeSpan timeout, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            batch = default(CircularBufferReadBatch);
+            if (maxCount < 1 || maxCount > NodeCount - 1)
+                throw MaxCountOutOfRange(maxCount);
+            int milliseconds = WaitTimeout.ToMilliseconds(timeout);
+            if (_overridesGetNodeForReading)
+                throw ReservesNodesItself("GetNodeForReading", "TryClaimBatchForReading", "Read");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int index, count, amount;
+            Reservation reservation;
+            Node* node = TakeNodesForReading(milliseconds, cancellationToken, AnySize, maxCount, out index, out count, out reservation, out amount);
+            if (node == null)
+                return (CircularBufferStatus)reservation;
+
+            int stamp = 0;
+            try
+            {
+                stamp = StampClaim(index);
+            }
+            finally
+            {
+                // Without a stamp there is no batch to finish: return the nodes
+                if (stamp == 0)
+                    ReturnNodesAndExit(index, count);
+            }
+            batch = new CircularBufferReadBatch(this, index, count, stamp);
+            return CircularBufferStatus.Ok;
+        }
+
+        /// <summary>
+        /// The node of item <paramref name="item"/> of a live batch of <paramref name="count"/> nodes from node
+        /// <paramref name="first"/>.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The batch is finished.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="item"/> is outside the batch.</exception>
+        private int BatchNode(int first, int count, int stamp, int item)
+        {
+            if (!ClaimIsLive(first, stamp))
+                throw ClaimFinished();
+            if (item < 0 || item >= count)
+                throw BatchIndexOutOfRange(item, count);
+            return After(first, item);
+        }
+
+        /// <summary>
+        /// Where the bytes of a live batch's item <paramref name="item"/> start.
+        /// </summary>
+        internal IntPtr BatchPointer(int first, int count, int stamp, int item)
+        {
+            return new IntPtr(BufferStartPtr + NodeBufferPosition(BatchNode(first, count, stamp, item)));
+        }
+
+        /// <summary>
+        /// The bytes that item <paramref name="item"/> of a live read batch holds, as its node says now.
+        /// </summary>
+        internal int BatchLength(int first, int count, int stamp, int item)
+        {
+            return Clamp(this[BatchNode(first, count, stamp, item)]->AmountWritten);
+        }
+
+        /// <summary>
+        /// Gives item <paramref name="item"/> of a live write batch its length, which the node holds until the batch is posted.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is outside 0 to <see cref="NodeBufferSize"/>.</exception>
+        internal void SetBatchLength(int first, int count, int stamp, int item, int length)
+        {
+            Node* node = this[BatchNode(first, count, stamp, item)];
+            if (length < 0 || length > NodeBufferSize)
+                throw CommitLengthOutOfRange(length);
+            node->AmountWritten = length;
+        }
+
+#if SPANS
+        /// <summary>
+        /// The whole node of a live write batch's item <paramref name="item"/>.
+        /// </summary>
+        internal Span<byte> WriteBatchSpan(int first, int count, int stamp, int item)
+        {
+            return new Span<byte>(BufferStartPtr + NodeBufferPosition(BatchNode(first, count, stamp, item)), NodeBufferSize);
+        }
+
+        /// <summary>
+        /// The bytes of a live read batch's item <paramref name="item"/>.
+        /// </summary>
+        internal ReadOnlySpan<byte> ReadBatchSpan(int first, int count, int stamp, int item)
+        {
+            int index = BatchNode(first, count, stamp, item);
+            return new ReadOnlySpan<byte>(BufferStartPtr + NodeBufferPosition(index), Clamp(this[index]->AmountWritten));
+        }
+#endif
+
+        /// <summary>
+        /// Posts a write batch's nodes, each with the length it was given, and releases the batch's lease.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The batch is finished.</exception>
+        internal void CommitBatch(int first, int count, int stamp)
+        {
+            if (!EndClaim(first, stamp))
+                throw ClaimFinished();
+            PostNodesAndExit(first, count, false);
+        }
+
+        /// <summary>
+        /// Posts a write batch's nodes empty and releases the batch's lease, unless the batch is finished.
+        /// </summary>
+        internal void AbortBatch(int first, int count, int stamp)
+        {
+            if (EndClaim(first, stamp))
+                PostNodesAndExit(first, count, true);
+        }
+
+        /// <summary>
+        /// Returns a read batch's nodes for writing and releases the batch's lease, unless the batch is finished.
+        /// </summary>
+        internal void ReleaseBatch(int first, int count, int stamp)
+        {
+            if (EndClaim(first, stamp))
+                ReturnNodesAndExit(first, count);
+        }
+
+        /// <summary>
+        /// Posts the <paramref name="count"/> nodes from node <paramref name="first"/>, which a batch reserved, and releases the
+        /// batch's lease on the mapping. Each node holds the length the batch gave it, or nothing for <paramref name="empty"/>.
+        /// </summary>
+        /// <remarks>A subclass that overrides <see cref="PostNode"/> is given each node in order, as it is given the node of a
+        /// single write.</remarks>
+        private void PostNodesAndExit(int first, int count, bool empty)
+        {
+            try
+            {
+                if (empty)
+                {
+                    for (int i = 0; i < count; i++)
+                        this[After(first, i)]->AmountWritten = 0;
+                }
+                if (Overrides(ref _overridesPostNode, "PostNode"))
+                {
+                    for (int i = 0; i < count; i++)
+                        PostNode(this[After(first, i)]);
+                }
+                else
+                    PostNodes(first, count);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+
+        /// <summary>
+        /// Returns the <paramref name="count"/> nodes from node <paramref name="first"/>, which a batch took, for writing, and
+        /// releases the batch's lease on the mapping.
+        /// </summary>
+        /// <remarks>A subclass that overrides <see cref="ReturnNode"/> is given each node in order, as it is given the node of a
+        /// single read.</remarks>
+        private void ReturnNodesAndExit(int first, int count)
+        {
+            try
+            {
+                if (Overrides(ref _overridesReturnNode, "ReturnNode"))
+                {
+                    for (int i = 0; i < count; i++)
+                        ReturnNode(this[After(first, i)]);
+                }
+                else
+                    ReturnNodes(first, count);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+
+        /// <summary>
+        /// <see cref="PostNode"/> for the nodes of a batch: makes them available for reading, in order, and sets the "data
+        /// exists" event at most once.
+        /// </summary>
+        /// <remarks>Every node's flag is set before the walk, the last with a full fence, so that each node's data and
+        /// AmountWritten are visible before its flag, and every flag before the loads of WriteEnd. The walk is
+        /// <see cref="PostNode"/>'s: another writer's walk may move WriteEnd over any of these nodes first, and this one may
+        /// move it over another writer's. One set is all a batch can rely on: on Linux and macOS a second set that comes before
+        /// the woken reader has run adds nothing. A second waiting reader looks again within its slice.</remarks>
+        private void PostNodes(int first, int count)
+        {
+            for (int i = 0; i < count - 1; i++)
+                this[After(first, i)]->DoneWrite = 1;
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            Interlocked.Exchange(ref this[After(first, count - 1)]->DoneWrite, 1);
+
+            bool readerAtTheBoundary = false;
+            for (; ; )
+            {
+                int blockIndex = HeaderIndex(_nodeHeader->WriteEnd, "WriteEnd");
+                Node* node = this[blockIndex];
+                if (Interlocked.CompareExchange(ref node->DoneWrite, 0, 1) != 1)
+                    break;
+
+                if (Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // WriteEnd moved on between its read and the flag's swap, so the flag was not for that pass: it is the node's
+                    // next post, made before WriteEnd came round to it. Give it back, or WriteEnd would stop there for good
+                    Interlocked.Exchange(ref node->DoneWrite, 1);
+                    continue;
+                }
+
+                // A reader may be waiting for this node
+                if (blockIndex == HeaderIndex(_nodeHeader->ReadStart, "ReadStart"))
+                    readerAtTheBoundary = true;
+            }
+#pragma warning restore 0420
+
+            if (readerAtTheBoundary)
+            {
+                Stepped(RingStep.SetEvent);
+                _dataExists.Set();
+            }
+        }
+
+        /// <summary>
+        /// <see cref="ReturnNode"/> for the nodes of a batch: makes them available for writing, in order, and sets the "node
+        /// available" event at most once.
+        /// </summary>
+        private void ReturnNodes(int first, int count)
+        {
+            // Each node is emptied while it is still this reader's, and its flag set after
+            for (int i = 0; i < count; i++)
+                this[After(first, i)]->AmountWritten = 0;
+            for (int i = 0; i < count - 1; i++)
+                this[After(first, i)]->DoneRead = 1;
+#pragma warning disable 0420 // ignore ref to volatile warning - Interlocked API
+            Interlocked.Exchange(ref this[After(first, count - 1)]->DoneRead, 1);
+
+            bool writerAtTheBoundary = false;
+            for (; ; )
+            {
+                int blockIndex = HeaderIndex(_nodeHeader->ReadEnd, "ReadEnd");
+                Node* node = this[blockIndex];
+                if (Interlocked.CompareExchange(ref node->DoneRead, 0, 1) != 1)
+                    break;
+
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // As in PostNodes: the flag was the node's next return, made before ReadEnd came round to it
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
+
+                // A writer may be waiting for this node
+                if (Prev(blockIndex) == HeaderIndex(_nodeHeader->WriteStart, "WriteStart"))
+                    writerAtTheBoundary = true;
+            }
+#pragma warning restore 0420
+
+            if (writerAtTheBoundary)
+            {
+                Stepped(RingStep.SetEvent);
+                _nodeAvailable.Set();
+            }
+        }
+
+        // Whether this instance's type overrides PostNode, as _overridesReturnNode is for ReturnNode
+        private int _overridesPostNode;
+
+        // The claims' exceptions, built out of line as the Try calls' are
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private ArgumentOutOfRangeException MaxCountOutOfRange(int maxCount)
+        {
+            return new ArgumentOutOfRangeException("maxCount", maxCount, String.Format("A batch on the circular buffer \"{0}\" takes from 1 to {1} nodes, one fewer than the buffer has.", Name, NodeCount - 1));
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private ArgumentOutOfRangeException BatchIndexOutOfRange(int index, int count)
+        {
+            return new ArgumentOutOfRangeException("index", index, String.Format("This batch on the circular buffer \"{0}\" holds items 0 to {1}.", Name, count - 1));
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private InvalidOperationException ClaimFinished()
+        {
+            return new InvalidOperationException(String.Format("This claim on the circular buffer \"{0}\" is finished: it was committed, aborted or released.", Name));
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        internal static InvalidOperationException ClaimNeverMade()
+        {
+            return new InvalidOperationException("This claim was never made: the call that gives a claim did not return Ok.");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private ArgumentOutOfRangeException CommitLengthOutOfRange(int length)
+        {
+            return new ArgumentOutOfRangeException("length", length, String.Format("The length of an item in the circular buffer \"{0}\" must be from 0 to {1}, the size of a node.", Name, NodeBufferSize));
+        }
+
+        #endregion
+#endif
     }
 }
