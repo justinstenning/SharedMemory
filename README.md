@@ -25,11 +25,13 @@ Classes
 Example Usage
 -------------
 
-Each example is two programs. To try one, create two console projects, add the `SharedMemory` package to both, paste one program into each `Program.cs`, and run them from two terminals.
+Each example is two programs. To try one, create two console projects, add the `SharedMemory` package to both, paste one program into each `Program.cs`, and run them from two terminals. The package's .NET Standard builds depend on `System.Runtime.CompilerServices.Unsafe`, and the .NET Standard 2.0 build on `System.Reflection.Emit.Lightweight` as well. The other builds have no dependencies.
 
 The constructor that takes a size creates a buffer, and the one that takes only a name opens a buffer that another process created. Opening a name that no process has open throws `FileNotFoundException`. A buffer lasts for as long as a process has it open, so the first program in each example waits for you to press Enter before it closes.
 
 `BufferReadWrite`, `SharedArray<T>` and `CircularBuffer` also have constructors that take options: a `SharedMemoryOptions`, or a `CircularBufferOptions` for a `CircularBuffer`. With `OpenMode` set to `SharedMemoryOpenMode.CreateOrOpen`, the constructor that takes a size creates the buffer if the name is free, and otherwise opens the one that's there, once it has checked that it's the same kind with the same sizes. If that buffer's owner had closed it, as when your producer restarts while your consumer still has it open, your instance takes it over and becomes its owner, and `ShuttingDown` turns false again in every process. A reader that gets 0 while `ShuttingDown` is true, or `Closed` from `TryRead`, should wait a little and read again. With `OpenTimeout` set, the constructor that takes only a name waits up to that long for the buffer to appear and be ready, so your consumer can start before your producer, and in every build but the .NET Framework 3.5 one `OpenCancellationToken` lets you stop waiting. `SharedBuffer.TryGetInfo` tells you a buffer's kind and sizes without opening it.
+
+A process gets a buffer's memory one page at a time, the first time it uses each page, and that first use is slower than the ones after it. With `PreTouchPages` set, the constructor uses every page itself before it returns, so the first reads and writes of a large buffer don't stall. It changes nothing in the buffer, so it's safe on one that other processes are already reading and writing. It applies to the instance you pass it to, whether that creates the buffer or opens it, and each process gets its pages separately, so set it in every process whose first reads and writes matter. The constructor then takes longer, in proportion to the buffer's size, `OpenTimeout` and `OpenCancellationToken` don't cut that short, and the buffer's whole size counts as memory in use from the start. On Linux, if `UnixDirectory` names a folder on disk, the operating system also writes the whole file out once. `PreTouchPages` is in the .NET Framework 4.6 and later, .NET Standard and .NET 10 builds. An `RpcBuffer` doesn't have it.
 
 In every build but the .NET Framework 3.5 one, `CircularBuffer.TryRead` and `TryWrite` take a `TimeSpan` timeout and an optional `CancellationToken`, and return a `CircularBufferStatus` that tells you whether the call timed out or found the buffer closed, as the `CircularBuffer` example shows. In those builds `BufferReadWrite` and `SharedArray<T>` also have `TryAcquireReadLock` and `TryAcquireWriteLock`, with the same timeout and token, and read and write an `ArraySegment<T>` as well as an array. In the .NET Standard 2.1 and .NET 10 builds, all three classes read and write spans too.
 
@@ -196,6 +198,8 @@ The consumer prints the two messages, and ends when you press Enter in the produ
 hello
 world
 ```
+
+To write an item straight into the buffer's memory, write or read several items in one step, or have a full buffer drop its oldest item, see [Claims, batches and a full buffer](#claims-batches-and-a-full-buffer).
 
 ### RpcBuffer
 
@@ -461,16 +465,18 @@ A round trip between two processes passing a message back and forth through two 
 
 ### Members that are null on Linux and macOS
 
-This only matters if you subclass the library's classes. The protected `BufferWithLocks.WriteWaitEvent` and `ReadWaitEvent`, and `CircularBuffer.DataExists` and `NodeAvailable`, are obsolete. They're `EventWaitHandle`s on Windows only and null on Linux and macOS, and the library waits on and signals its own events whatever a subclass assigns to them. To hold reads back, use `AcquireWriteLock` instead; to hold writes back, `AcquireReadLock`. Using them becomes an error in 2.5.0, and they're removed in 3.0. `SharedBuffer.Mmf` and `View` are null on macOS, where there's no `MemoryMappedFile` behind a buffer. A subclass that uses any of them only works on Windows.
+This only matters if you subclass the library's classes. The protected `BufferWithLocks.WriteWaitEvent` and `ReadWaitEvent`, and `CircularBuffer.DataExists` and `NodeAvailable`, are obsolete. They're `EventWaitHandle`s on Windows only and null on Linux and macOS, and the library waits on and signals its own events whatever a subclass assigns to them. To hold reads back, use `AcquireWriteLock` instead; to hold writes back, `AcquireReadLock`. From 2.5.0, code that uses them doesn't compile, though a subclass you built against 2.4.0 keeps running. They're removed in 3.0. `SharedBuffer.Mmf` and `View` are null on macOS, where there's no `MemoryMappedFile` behind a buffer. A subclass that uses any of them only works on Windows.
 
 ### Native AOT
 
-From 2.5.0 you can use the `net10.0` build in an app published with Native AOT (`<PublishAot>true</PublishAot>`) or trimmed, and it adds no trim or AOT warnings to your publish. Your app needs to target .NET 10 or later for that. An app on .NET 8 or 9 gets the `netstandard2.1` build, which emits IL at run time and so fails under Native AOT.
+From 2.5.0 you can use the package in an app published with Native AOT (`<PublishAot>true</PublishAot>`) or trimmed, and it adds no trim or AOT warnings to your publish. An app on .NET 10 or later gets the `net10.0` build. An app on .NET 8 or 9 gets the `netstandard2.1` build, which works under Native AOT in the same way and with the same two limits below. Like that build in any app, it has shared memory on Windows only.
 
 A Native AOT app can't emit code, and it keeps no record of a structure's fields for the library to read. So there the library can't check how your process lays a structure out, or copy it field by field. It copies every structure as one block, in the layout your process gives it. In a 64-bit process that's the layout shared memory holds (see [Element sizes from 2.3.4](#element-sizes-from-234)), so a Native AOT app shares structures with other processes the same way as a regular 64-bit .NET 10 app. Two things differ:
 
  * The app has to be 64-bit. A 32-bit process lays some structures out differently, and without their fields the library can't tell which, so in a 32-bit Native AOT app the library's classes throw when you first use them: a `TypeInitializationException` holding a `PlatformNotSupportedException`.
  * A structure that holds a reference is refused, as in a regular app, but the exception's message names the structure and not the field.
+
+A runtime that isn't .NET and can't emit code, such as Unity's IL2CPP, gets one of the .NET Standard builds, and they treat it the same way: every structure is copied as one block, in the layout that runtime gives it. The library can't check that layout there. Integers, floating-point numbers and structures made only of them are laid out the same everywhere. A structure that holds a `decimal` or a `DateTime`, or a `bool` or `char` in an explicit layout, may be laid out differently from the way a .NET process shares it, so don't share those with a .NET process from such a runtime. IL2CPP isn't tested.
 
 Behaviour to know
 -----------------
@@ -481,13 +487,220 @@ Readers of one `CircularBuffer` compete for items: each item goes to the one rea
 
 Broadcasting, where every reader sees every item, is on the roadmap as a mode of a new buffer type. You can follow it on [#8](https://github.com/justinstenning/SharedMemory/issues/8).
 
-A `CircularBuffer` created with `nodeCount` nodes holds at most `nodeCount - 1` unread items, because one node always stays free. A writer that finds no free node waits for a reader, up to its timeout, and then `Write` returns 0 and `TryWrite` returns `TimedOut`.
+A `CircularBuffer` created with `nodeCount` nodes holds at most `nodeCount - 1` unread items, because one node always stays free. A writer that finds no free node waits for a reader, up to its timeout, and then `Write` returns 0 and `TryWrite` returns `TimedOut`. `CircularBufferOptions.FullMode` can have the writer return at once instead, or remove the oldest unread item to make room: see [Claims, batches and a full buffer](#claims-batches-and-a-full-buffer).
 
 `Read` into an array smaller than the next item copies what fits and drops the rest of the item. `TryRead` returns `TooSmall` instead, with the item's size in `length`, and leaves the item in the buffer for a read that has room for it, apart from one race between several readers that its documentation describes.
 
 A write that writes nothing still takes a node: `Write(new byte[0])`, a `Write(Func)` callback that returns 0, or one that throws. Readers skip these empty nodes and go on to the next item, within their timeout, so `Read` never returns 0 for one and never calls your `Read(Func)` callback on one. Readers using a version before 2.4.0 don't skip empty nodes: `Read(byte[])`, `Read<T>(T[])` and `Read(IntPtr)` return 0 for one, `Read<T>(out T)` returns the bytes the node held before, and `Read(Func)` calls your callback on it.
 
 When a `CircularBuffer`'s owner closes it, `ShuttingDown` turns true for every other instance that has it open. The owner is the instance that created the buffer, or one that took it over. Your readers still get the items left in the buffer, and your writers can still write while there's room. But once there's nothing to read, or no room, `Read` and `Write` return 0 straight away instead of waiting out their timeout. So a loop that reads or writes until the owner goes should check `ShuttingDown`, or it will spin. A `Read` or `Write` that's waiting when you close the instance it's called on returns 0 too. `TryRead` and `TryWrite` return `Closed` in both cases, so a loop of them needs no `ShuttingDown` check.
+
+### Claims, batches and a full buffer
+
+A claim lets you work on an item where it lies in the buffer, with no copy. `TryClaimForWriting` reserves the next free node and gives you its bytes: write the item into them, then call `Commit` with its length. `TryClaimForReading` takes the next item and gives you its bytes and its `Length`: read them, then call `Release`. Each program below is whole, and runs in one process to stay short. The same calls work between processes.
+
+```csharp
+using System;
+using System.Text;
+using SharedMemory;
+
+using var ring = new CircularBuffer("MyClaims", nodeCount: 16, nodeBufferSize: 1024);
+
+foreach (string text in new[] { "hello", "", "world" })
+{
+    if (ring.TryClaimForWriting(out var claim, TimeSpan.FromSeconds(1)) != CircularBufferStatus.Ok)
+        continue;   // the buffer stayed full for a second
+
+    using (claim)   // gives the node up if Commit is never reached
+    {
+        if (text.Length == 0)
+            continue;   // leaves the block without a Commit, so the claim is aborted
+
+        int length = Encoding.UTF8.GetBytes(text, claim.Span);   // straight into the buffer's memory
+        claim.Commit(length);
+    }
+}
+
+while (ring.TryClaimForReading(out var item, TimeSpan.Zero) == CircularBufferStatus.Ok)
+{
+    using (item)   // returns the node to the writers
+        Console.WriteLine($"{item.Length} bytes: {Encoding.UTF8.GetString(item.Span)}");
+}
+```
+
+It prints:
+
+```text
+5 bytes: hello
+5 bytes: world
+```
+
+What to know about a claim:
+
+ * Finish every claim. A write claim ends with `Commit` or `Abort`, a read claim with `Release`, and `Dispose` does the same for one you haven't finished, so `using` is the safe way to hold one. A claim that is never finished keeps its node for good: readers never get past an unfinished write claim, and writers run out of room once the buffer comes round to a claim of either kind.
+ * `Abort` leaves an empty item in the buffer, which readers skip, as they skip any write that wrote nothing. `Commit(0)` does the same.
+ * A read claim can't be put back. Once you have the item, no other reader gets it.
+ * A claim keeps the buffer's memory mapped until it is finished. `Close` and `Dispose` on the buffer return at once while a claim is live, the claim's bytes stay usable, and `Commit` still delivers the item. A subclass can't open that instance again until the claim is finished.
+ * Don't use a claim's `Span` or `Pointer` after finishing it. The node then belongs to the next writer. The claim's `Span` and `Pointer` throw `InvalidOperationException` once it is finished, and so does a second `Commit`, but a `Span` you took earlier still points at the node.
+ * A claim is a `ref struct`: it can be a local variable, but not a field, and it can't cross an `await`. Disposing one with `using` needs C# 8 or later. A .NET Framework project that compiles as C# 7.3 calls `Dispose()` in a `finally` block instead.
+ * `Span` is there on .NET and .NET Standard 2.1. On .NET Framework and .NET Standard 2.0 a claim gives `Pointer` and `Capacity` (or `Length`) in its place, for `Marshal.Copy` or unsafe code. The .NET Framework 3.5 build has no claims or batches. It does have the two options below.
+
+#### Batches
+
+`TryClaimBatchForWriting` reserves several nodes in one step, and `TryClaimBatchForReading` takes several items. A batch reserves all its nodes at once and wakes a waiting reader or writer at most once, so it costs less than a call per item. A reader sees none of the items until `Commit`, so a batch suits items that are ready together, not ones a reader is waiting for.
+
+```csharp
+using System;
+using System.Buffers.Binary;
+using SharedMemory;
+
+using var ring = new CircularBuffer("MySamples", nodeCount: 64, nodeBufferSize: 8);
+
+var samples = new long[40];
+for (int i = 0; i < samples.Length; i++)
+    samples[i] = i * i;
+
+int written = 0;
+while (written < samples.Length)
+{
+    // Up to 16 nodes. The batch holds fewer when fewer are free, and never none.
+    if (ring.TryClaimBatchForWriting(16, out var batch, TimeSpan.FromSeconds(1)) != CircularBufferStatus.Ok)
+        break;
+
+    using (batch)
+    {
+        int count = Math.Min(batch.Count, samples.Length - written);
+        for (int i = 0; i < count; i++)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(batch.GetSpan(i), samples[written + i]);
+            batch.SetLength(i, 8);
+        }
+
+        batch.Commit();   // a node never given a length is an empty item, which readers skip
+        written += count;
+        Console.WriteLine($"wrote {count}");
+    }
+}
+
+long sum = 0;
+while (ring.TryClaimBatchForReading(16, out var items, TimeSpan.Zero) == CircularBufferStatus.Ok)
+{
+    using (items)
+    {
+        for (int i = 0; i < items.Count; i++)
+            sum += BinaryPrimitives.ReadInt64LittleEndian(items.GetSpan(i));
+        Console.WriteLine($"read {items.Count}");
+    }
+}
+
+Console.WriteLine($"sum {sum}");
+```
+
+It prints:
+
+```text
+wrote 16
+wrote 16
+wrote 8
+read 16
+read 16
+read 8
+sum 20540
+```
+
+What to know about a batch:
+
+ * A batch holds between one node and the number you asked for: as many as are free, or as many items as are waiting, when the call looks. Always loop to `Count`. The most you can ask for is `NodeCount - 1`.
+ * Everything said about a claim holds for a batch: finish it, `Abort` and `Dispose` leave empty items, and it keeps the buffer's memory until it is finished.
+ * A read batch stops before an empty item, so every item in it has at least one byte.
+ * A batch wakes at most one waiting reader or writer. Any others find their items the next time they look, which a waiting call does about every 10 ms, or 16 ms on Windows.
+ * A batch can take longer to arrive than single calls, which let the other process start on the first item while you write the rest. Writing 16 eight-byte items and reading them back on one thread took between 0.56 and 0.88 of the time by batch that it took by single calls. Sending 16 to another process and getting them back took between 1.1 and 2.3 times as long. Measure both if the time to arrive matters.
+
+#### A full buffer
+
+`CircularBufferOptions.FullMode` says what a write does when the buffer has no free node. `Wait`, the default, waits for a reader up to the write's timeout. `Fail` returns at once: 0 from `Write`, and `TimedOut` from `TryWrite` and the claim calls. `DropOldest` removes the oldest unread item and then writes, so the buffer keeps the newest items:
+
+```csharp
+using System;
+using SharedMemory;
+
+var options = new CircularBufferOptions { FullMode = CircularBufferFullMode.DropOldest };
+using var frames = new CircularBuffer("MyFrames", nodeCount: 4, nodeBufferSize: 4, options);
+
+// Four nodes hold three items. Nobody is reading, so every write from the fourth on removes the oldest item first.
+for (int frame = 1; frame <= 10; frame++)
+    frames.TryWrite(BitConverter.GetBytes(frame), TimeSpan.FromSeconds(1));
+
+Console.WriteLine($"dropped {frames.DroppedItemCount}");
+
+var bytes = new byte[4];
+while (frames.TryRead(bytes, out _, TimeSpan.Zero) == CircularBufferStatus.Ok)
+    Console.WriteLine($"frame {BitConverter.ToInt32(bytes, 0)}");
+```
+
+It prints:
+
+```text
+dropped 7
+frame 8
+frame 9
+frame 10
+```
+
+What to know about `FullMode`:
+
+ * The setting belongs to the instance you construct with it. Nothing about it is stored in the buffer, so two instances of one buffer can differ, and every write of the instance follows it: `Write`, `TryWrite`, claims and batches.
+ * A `DropOldest` write takes the oldest item as a reader would. If a reader gets to that item first, the reader has it and nothing is lost.
+ * A `DropOldest` write still waits, up to its timeout, in two cases: while a reader is part-way through an older item, since the nodes behind that item can't be written yet, and while writers hold every node, so that there is nothing unread to remove. When the reader finishes, the write goes ahead and removes nothing. When a writer finishes instead, its item is the oldest unread one, and the write removes it.
+ * A `DropOldest` batch that finds the buffer full removes one item and gets one node, however many it asked for.
+ * A claim or a batch removes the item when it takes the node, not when you commit. If you then abort it, or dispose it without a `Commit`, the removed item is still gone and nothing takes its place.
+ * A `DropOldest` writer takes items as a reader does, so even with a single reader there is one rare race. If the reader is paused between looking at the next item and taking it, while the writer goes exactly once round the buffer, it takes whatever is in that node by then. A `TryRead` whose destination is too small for that item returns `TooSmall` and loses it, and a batch can hold an item that isn't finished.
+ * With several writers, one write can remove more than one item: another writer can take the node it freed, and it removes the next. After as many items as the buffer has nodes, it gives up and returns as it does at its timeout.
+ * `DroppedItemCount` counts the items this instance has removed. Another instance, or another process, can't see it. A reader that must notice a gap needs a sequence number in its items.
+ * Once the buffer's owner has closed it, a write that finds it full returns at once in every mode, and removes nothing.
+
+#### Spinning before a wait
+
+A read that finds the buffer empty, or a write that finds it full, normally waits on an event at once, and being woken from that wait costs far more than looking again. `CircularBufferOptions.SpinCount` has such a call look again that many times first, pausing briefly between looks. It helps where the next item usually arrives within microseconds:
+
+```csharp
+using System;
+using System.Threading;
+using SharedMemory;
+
+var options = new CircularBufferOptions { SpinCount = 100 };
+using var ring = new CircularBuffer("MyTicks", nodeCount: 16, nodeBufferSize: 8, options);
+
+var writer = new Thread(() =>
+{
+    for (long tick = 1; tick <= 1000; tick++)
+        ring.TryWrite(BitConverter.GetBytes(tick), TimeSpan.FromSeconds(1));
+});
+writer.Start();
+
+// A read that finds the buffer empty looks again up to 100 times before it waits
+var bytes = new byte[8];
+long last = 0;
+while (last < 1000 && ring.TryRead(bytes, out _, TimeSpan.FromSeconds(1)) == CircularBufferStatus.Ok)
+    last = BitConverter.ToInt64(bytes, 0);
+
+writer.Join();
+Console.WriteLine($"read up to tick {last}");
+```
+
+It prints:
+
+```text
+read up to tick 1000
+```
+
+What to know about `SpinCount`:
+
+ * Spinning keeps a processor busy. The count is not a time, because a spin's length differs between runtimes and processors: 100 looks on an empty buffer took about 260 microseconds on .NET 10 on Linux and Windows x64, between 200 and 1,200 on an Apple M1 Pro, and about 45 on .NET Framework 4.8. Measure on your own machine before settling on a count.
+ * The count is for the whole call. A call that has started waiting does not spin again, so a reader blocked for seconds spins once.
+ * A `Fail` write never waits, so it never spins. A call with a timeout of zero never spins, and neither does any call on a machine with one processor.
+ * A cancellation token is looked at before the last look, not between the others, so a very large count delays a cancel.
+ * The default is 0, which waits at once. Like `FullMode`, the setting belongs to the instance.
 
 ### Read and write locks
 

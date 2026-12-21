@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,15 +22,20 @@ namespace SharedMemoryTests.NativeAot
     /// dotnet build SharedMemory.Tests.NativeAot -c Release -p:PublishAot=false -o {jit}
     /// {aot}/SharedMemory.Tests.NativeAot --peer {jit}/SharedMemory.Tests.NativeAot.dll
     ///
+    /// -p:LibraryTargetFramework=netstandard2.1
+    ///         on both commands, compiles the program with the library's .NET Standard 2.1 build, which an app on .NET 8 or 9
+    ///         gets from the package. That build has buffers only on Windows, so on Linux and macOS the program runs the
+    ///         checks that need none and names the ones it left out.
     /// --peer  this program built for the JIT. The checks then end with an exchange between the two processes, which shows
     ///         that both keep a structure in the same bytes.
     /// </code>
-    /// Prints a line for each check, and exits with 1 if any failed.
+    /// Prints the build of the library it was compiled with, then a line for each check, and exits with 1 if any failed.
     /// </remarks>
     internal static unsafe class Program
     {
         private static int failures;
         private static string prefix;
+        private static bool buffers;
 
         private static int Main(string[] args)
         {
@@ -47,20 +54,31 @@ namespace SharedMemoryTests.NativeAot
             prefix = "aot" + Guid.NewGuid().ToString("N").Substring(0, 12);
             Console.WriteLine(Runtime());
 
-            Run("SharedArray of int", SharedArrayOfInt);
-            Run("SharedArray of a structure", SharedArrayOfStructures);
-            Run("BufferReadWrite", BufferReadWriteCopies);
-            Run("CircularBuffer of bytes", CircularBufferOfBytes);
-            Run("CircularBuffer of a structure", CircularBufferOfStructures);
-            Run("CircularBuffer subclasses", CircularBufferSubclasses);
-            Run("RpcBuffer", RpcBufferCalls);
-            Run("RpcBuffer subclass", RpcBufferSubclass);
+            // The build of the library this program was compiled with, read from the library itself
+            string library = typeof(FastStructure).Assembly.GetCustomAttribute<TargetFrameworkAttribute>()?.FrameworkName;
+            Console.WriteLine("SharedMemory built for " + (library ?? "an unknown framework"));
+            if (library == null)
+            {
+                failures++;
+                Console.WriteLine("FAIL  The library does not say which framework it was built for");
+            }
+            // The .NET Standard builds have buffers only on Windows
+            buffers = OperatingSystem.IsWindows() || library == null || !library.StartsWith(".NETStandard", StringComparison.Ordinal);
+
+            RunWithBuffers("SharedArray of int", SharedArrayOfInt);
+            RunWithBuffers("SharedArray of a structure", SharedArrayOfStructures);
+            RunWithBuffers("BufferReadWrite", BufferReadWriteCopies);
+            RunWithBuffers("CircularBuffer of bytes", CircularBufferOfBytes);
+            RunWithBuffers("CircularBuffer of a structure", CircularBufferOfStructures);
+            RunWithBuffers("CircularBuffer subclasses", CircularBufferSubclasses);
+            RunWithBuffers("RpcBuffer", RpcBufferCalls);
+            RunWithBuffers("RpcBuffer subclass", RpcBufferSubclass);
             Run("FastStructure", FastStructureCopies);
             Run("Element sizes", ElementSizes);
             Run("Refused element types", RefusedElementTypes);
-            Run("Options and TryGetInfo", OptionsAndInfo);
+            RunWithBuffers("Options and TryGetInfo", OptionsAndInfo);
             if (peer != null)
-                Run("Exchange with a JIT process", () => Exchange(peer));
+                RunWithBuffers("Exchange with a JIT process", () => Exchange(peer));
 
             Console.WriteLine(failures == 0 ? "All checks passed" : failures + " checks failed");
             return failures == 0 ? 0 : 1;
@@ -84,6 +102,17 @@ namespace SharedMemoryTests.NativeAot
                 failures++;
                 Console.WriteLine("FAIL  " + name + ": " + Describe(e));
             }
+        }
+
+        /// <summary>
+        /// A check that makes a buffer: left out, and named, where this build of the library has none.
+        /// </summary>
+        private static void RunWithBuffers(string name, Action check)
+        {
+            if (buffers)
+                Run(name, check);
+            else
+                Console.WriteLine("SKIP  " + name + ": this build of the library has buffers only on Windows");
         }
 
         private static string Describe(Exception e)
@@ -330,6 +359,7 @@ namespace SharedMemoryTests.NativeAot
             }
         }
 
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and still there for existing subclasses
         /// <summary>
         /// A ring that reserves its nodes itself, as a subclass may: the library's reads and writes must go through its overrides.
         /// </summary>
@@ -354,6 +384,7 @@ namespace SharedMemoryTests.NativeAot
                 return base.GetNodeForReading(timeout);
             }
         }
+#pragma warning restore CS0618, CS0672
 
         /// <summary>
         /// A subclass that overrides nothing.
@@ -436,11 +467,13 @@ namespace SharedMemoryTests.NativeAot
         }
 
         /// <summary>
-        /// An RpcBuffer whose SendMessage runs code of its own, as a subclass may.
+        /// An RpcBuffer whose SendMessage runs code of its own, before the base call and after the response, as a subclass may.
         /// </summary>
         private sealed class CountingRpcBuffer : RpcBuffer
         {
             public int Sent;
+            public bool ContinuedOnPool;
+            public readonly ManualResetEventSlim Attached = new ManualResetEventSlim();
 
             public CountingRpcBuffer(string name) : base(name)
             {
@@ -450,7 +483,13 @@ namespace SharedMemoryTests.NativeAot
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default)
             {
                 Interlocked.Increment(ref Sent);
-                return base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
+                Task<RpcResponse> continued = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken).ContinueWith(sent =>
+                {
+                    ContinuedOnPool = Thread.CurrentThread.IsThreadPoolThread;
+                    return sent.Result;
+                }, TaskContinuationOptions.ExecuteSynchronously);
+                Attached.Set();
+                return continued;
             }
 #pragma warning restore CS0618, CS0672
         }
@@ -458,13 +497,21 @@ namespace SharedMemoryTests.NativeAot
         private static void RpcBufferSubclass()
         {
             string name = prefix + "-rpc-counting";
-            using (var owner = new RpcBuffer(name, Sum))
-            using (var opener = new CountingRpcBuffer(name))
+            CountingRpcBuffer opener = null;
+            // The answer waits until the subclass's code is attached to it
+            using (var owner = new RpcBuffer(name, (id, payload) =>
+            {
+                opener.Attached.Wait(5000);
+                return Sum(id, payload);
+            }))
+            using (opener = new CountingRpcBuffer(name))
             {
                 RpcResponse response = opener.RemoteRequest(new byte[] { 20, 22 }, 5000);
                 Expect(response.Success, "RemoteRequest got no answer");
                 Same(BitConverter.ToInt32(response.Data, 0), 42, "RemoteRequest");
                 Same(opener.Sent, 1, "calls of the override");
+                // The read thread, which takes every response, is for the library's own code only
+                Expect(opener.ContinuedOnPool, "the override's code after the response ran on the read thread");
             }
         }
 

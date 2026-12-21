@@ -129,6 +129,27 @@ namespace SharedMemory
         /// <para>Windows checks the value and otherwise ignores it.</para>
         /// </remarks>
         public string UnixDirectory { get; set; }
+
+#if NET46Plus
+        /// <summary>
+        /// Whether the constructor touches every page of the buffer before it returns, so that this process has all of the
+        /// buffer's memory from the start and its first reads and writes do not wait for it. The default is false.
+        /// </summary>
+        /// <remarks>
+        /// <para>An operating system gives a process a buffer's memory one page at a time, the first time the process uses each
+        /// page, and that first use takes longer than the ones after it. With this set, the constructor uses every page once
+        /// itself. It changes nothing in the buffer, so it is safe on a buffer that other processes are already reading and
+        /// writing.</para>
+        /// <para>It applies to the instance it is passed to, whether that instance creates the buffer or opens it. Each process
+        /// that opens a buffer gets its pages separately, so set it in every process whose first reads and writes matter.</para>
+        /// <para>The constructor takes longer, in proportion to the buffer's size, and <see cref="OpenTimeout"/> and
+        /// <see cref="OpenCancellationToken"/> do not cut it short. The buffer's whole size then counts as memory in use from
+        /// the start, where otherwise only the pages a process has used do.</para>
+        /// <para>In the .NET Framework 4.6 and later, .NET Standard and .NET 10 builds. Not in the .NET Framework 3.5, 4.0 and
+        /// 4.5 builds.</para>
+        /// </remarks>
+        public bool PreTouchPages { get; set; }
+#endif
     }
 
     /// <summary>
@@ -150,6 +171,53 @@ namespace SharedMemory
         {
             return folder == null ? Defaults : new CircularBufferOptions { UnixDirectory = folder };
         }
+
+        /// <summary>
+        /// What this instance's writes do when the buffer has no free node. The default is
+        /// <see cref="CircularBufferFullMode.Wait"/>, which waits for a reader up to the call's timeout.
+        /// </summary>
+        /// <remarks>
+        /// <para>The setting is the instance's own: it is read when the instance is constructed, nothing is recorded in shared
+        /// memory, and two instances of one buffer can differ. Every write of the instance follows it: <c>Write</c>,
+        /// <c>TryWrite</c>, and in every build but .NET Framework 3.5 the claim and batch calls. A subclass that overrides
+        /// <c>GetNodeForWriting</c> reserves for the <c>Write</c> calls itself, and the setting applies when it calls the base
+        /// method.</para>
+        /// <para>With <see cref="CircularBufferFullMode.Fail"/>, a write that finds no free node returns at once what a timeout
+        /// of zero returns: 0 from <c>Write</c>, and <c>CircularBufferStatus.TimedOut</c> from <c>TryWrite</c> and the claim
+        /// calls.</para>
+        /// <para>With <see cref="CircularBufferFullMode.DropOldest"/>, such a write removes the oldest unread item and then
+        /// writes, so that the buffer keeps the newest items. <see cref="CircularBuffer.DroppedItemCount"/> counts the items
+        /// removed. The write takes the item as a reader would, so an item a reader took first is the reader's; and it removes
+        /// one only while no read is in progress, since a node behind an item that is still being read cannot be written yet.
+        /// Behind such a read it waits, within its timeout, and writes without removing anything once that read is finished.
+        /// It waits in the same way when every node is held by a writer that has not finished, so that nothing is unread.
+        /// A claim or batch call removes the item when it takes the node, so aborting the claim does not bring the item back.
+        /// One call removes at most as many items as the buffer has nodes, which only another writer taking each freed node can
+        /// bring about; it then returns as at its timeout.</para>
+        /// <para>Whatever the setting, a write that finds no free node after the owner has shut the buffer down returns at
+        /// once, and nothing is removed.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown by the constructor the options are passed to, before it creates
+        /// or opens anything, if the value is not a <see cref="CircularBufferFullMode"/> value.</exception>
+        public CircularBufferFullMode FullMode { get; set; }
+
+        /// <summary>
+        /// How many times a read or write that finds nothing to take looks at the buffer again, pausing briefly between looks,
+        /// before its first wait. The default, 0, waits at once.
+        /// </summary>
+        /// <remarks>
+        /// <para>A wait hands the thread to the operating system, and being woken from one costs far more than a look. Where
+        /// the next item usually arrives within microseconds, a few looks first save that cost, at the price of a processor
+        /// kept busy meanwhile. The pauses between looks double, up to 64 spin iterations each.</para>
+        /// <para>The count is for the whole call: once a call has waited it does not spin again, so a call that waits for
+        /// seconds spins once. A call with a timeout of zero never waits, so it never spins; nor does any call on a machine
+        /// with one processor, or once its timeout has run out. A cancellation token is looked at after the last of these
+        /// looks, not between them, so a very large count delays a cancel. The setting is read when the instance is
+        /// constructed.</para>
+        /// </remarks>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown by the constructor the options are passed to, before it creates
+        /// or opens anything, if the value is below zero.</exception>
+        public int SpinCount { get; set; }
     }
 
     /// <summary>
@@ -182,7 +250,21 @@ namespace SharedMemory
         /// </summary>
         internal readonly string Folder;
 
-#if NET40Plus
+#if NET46Plus
+        /// <summary>
+        /// Whether the open touches every page of its view before it returns: <see cref="SharedMemoryOptions.PreTouchPages"/>.
+        /// </summary>
+        internal readonly bool PreTouch;
+
+        private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder, bool preTouch)
+        {
+            Mode = mode;
+            TimeoutMilliseconds = timeout;
+            Token = token;
+            Folder = folder;
+            PreTouch = preTouch;
+        }
+#elif NET40Plus
         private OpenOptions(SharedMemoryOpenMode mode, int? timeout, CancellationToken token, string folder)
         {
             Mode = mode;
@@ -233,7 +315,12 @@ namespace SharedMemory
             // Only checked here: the folder itself is looked at by the backend that uses it, each time it makes or opens a file
             string folder = UnixFiles.Folder(options.UnixDirectory);
 
-#if NET40Plus
+#if NET46Plus
+            bool preTouch = options.PreTouchPages;
+            CancellationToken token = options.OpenCancellationToken;
+            token.ThrowIfCancellationRequested();
+            return new OpenOptions(mode, timeout, token, folder, preTouch);
+#elif NET40Plus
             CancellationToken token = options.OpenCancellationToken;
             token.ThrowIfCancellationRequested();
             return new OpenOptions(mode, timeout, token, folder);
@@ -245,7 +332,9 @@ namespace SharedMemory
         /// <summary>
         /// The options of the constructors without options.
         /// </summary>
-#if NET40Plus
+#if NET46Plus
+        internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null, false);
+#elif NET40Plus
         internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, CancellationToken.None, null);
 #else
         internal static readonly OpenOptions Defaults = new OpenOptions(SharedMemoryOpenMode.CreateNew, null, null);

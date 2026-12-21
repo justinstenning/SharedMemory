@@ -78,6 +78,7 @@ namespace SharedMemoryTests
         }
 
         // Rings whose subclass reserves nodes itself
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         unsafe class ReadReservingRing : CircularBuffer
         {
             public int Reservations;
@@ -90,7 +91,9 @@ namespace SharedMemoryTests
                 return base.GetNodeForReading(timeout);
             }
         }
+#pragma warning restore CS0618, CS0672
 
+#pragma warning disable CS0618, CS0672 // Node and the members that use it are obsolete, and tested until 3.0 removes them
         unsafe class WriteReservingRing : CircularBuffer
         {
             public int Reservations;
@@ -103,6 +106,7 @@ namespace SharedMemoryTests
                 return base.GetNodeForWriting(timeout);
             }
         }
+#pragma warning restore CS0618, CS0672
 
         // The calls, by what they read or write. "T" is TryWrite(ref T) and TryRead(out T) of a 16-byte structure; "Func" the
         // callbacks; "T[]", "ArraySegment<T>" and "Span<T>" are of ints.
