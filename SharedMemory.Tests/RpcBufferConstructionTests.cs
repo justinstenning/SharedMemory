@@ -24,6 +24,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SharedMemory;
@@ -77,6 +78,18 @@ namespace SharedMemoryTests
                 { AsyncHandler, (name, calls) => new RpcBuffer(name, async (msgId, payload) => { await Task.Yield(); calls.Took(payload); }, bufferCapacity: Capacity) },
                 { ResultHandler, (name, calls) => new RpcBuffer(name, (msgId, payload) => { return calls.Answer(payload); }, bufferCapacity: Capacity) },
                 { AsyncResultHandler, (name, calls) => new RpcBuffer(name, async (msgId, payload) => { await Task.Yield(); return calls.Answer(payload); }, bufferCapacity: Capacity) },
+            };
+
+        /// <summary>
+        /// The four constructors whose handler takes a cancellation token, keyed by the handler they match without one.
+        /// </summary>
+        static readonly Dictionary<string, Func<string, Calls, RpcBuffer>> WithToken =
+            new Dictionary<string, Func<string, Calls, RpcBuffer>>
+            {
+                { ActionHandler, (name, calls) => new RpcBuffer(name, (Action<ulong, byte[], CancellationToken>)((msgId, payload, token) => { calls.Took(payload); }), new RpcBufferOptions { BufferCapacity = Capacity }) },
+                { AsyncHandler, (name, calls) => new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, Task>)(async (msgId, payload, token) => { await Task.Yield(); calls.Took(payload); }), new RpcBufferOptions { BufferCapacity = Capacity }) },
+                { ResultHandler, (name, calls) => new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, byte[]>)((msgId, payload, token) => { return calls.Answer(payload); }), new RpcBufferOptions { BufferCapacity = Capacity }) },
+                { AsyncResultHandler, (name, calls) => new RpcBuffer(name, (Func<ulong, byte[], CancellationToken, Task<byte[]>>)(async (msgId, payload, token) => { await Task.Yield(); return calls.Answer(payload); }), new RpcBufferOptions { BufferCapacity = Capacity }) },
             };
 
         static RpcBuffer Make(string handler, bool withOptions, string name, Calls calls)
@@ -180,6 +193,62 @@ namespace SharedMemoryTests
                     return opener.RemoteRequest(Payload, 2000);
                 });
                 using (RpcBuffer owner = Construct(() => Make(handler, withOptions, name, calls)))
+                {
+                    Assert.IsTrue(owner.IsChannelOwner, "The first RpcBuffer on the channel is its owner.");
+                    AssertHandled(handler, held, calls);
+                }
+            }
+            finally
+            {
+                if (opener != null)
+                    opener.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// The same for an opener whose handler takes a cancellation token.
+        /// </summary>
+        [TestMethod]
+        [DataRow(ActionHandler)]
+        [DataRow(AsyncHandler)]
+        [DataRow(ResultHandler)]
+        [DataRow(AsyncResultHandler)]
+        public void Request_ArrivingWhileTheOpenerIsConstructed_IsHandledByAHandlerThatTakesAToken(string handler)
+        {
+            string name = NewName();
+            var calls = new Calls();
+            using (var owner = new RpcBuffer(name, bufferCapacity: Capacity))
+            {
+                Held held = HoldConstructor(false, () => owner.RemoteRequest(Payload, 2000));
+                using (RpcBuffer opener = Construct(() => WithToken[handler](name, calls)))
+                {
+                    Assert.IsFalse(opener.IsChannelOwner, "The second RpcBuffer on the channel is its opener.");
+                    AssertHandled(handler, held, calls);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The same for an owner whose handler takes a cancellation token.
+        /// </summary>
+        [TestMethod]
+        [DataRow(ActionHandler)]
+        [DataRow(AsyncHandler)]
+        [DataRow(ResultHandler)]
+        [DataRow(AsyncResultHandler)]
+        public void Request_ArrivingWhileTheOwnerIsConstructed_IsHandledByAHandlerThatTakesAToken(string handler)
+        {
+            string name = NewName();
+            var calls = new Calls();
+            RpcBuffer opener = null;
+            try
+            {
+                Held held = HoldConstructor(true, () =>
+                {
+                    opener = new RpcBuffer(name);
+                    return opener.RemoteRequest(Payload, 2000);
+                });
+                using (RpcBuffer owner = Construct(() => WithToken[handler](name, calls)))
                 {
                     Assert.IsTrue(owner.IsChannelOwner, "The first RpcBuffer on the channel is its owner.");
                     AssertHandled(handler, held, calls);

@@ -250,6 +250,90 @@ Channel owner: False
 133
 ```
 
+### RpcBufferOptions
+
+An `RpcBuffer` can also take an `RpcBufferOptions`. This program keeps a running total. It handles one message at a time, in the order they arrive, so its handler can change the total without a lock:
+
+```csharp
+using System;
+using SharedMemory;
+
+int total = 0;
+var options = new RpcBufferOptions
+{
+    Dispatch = RpcDispatch.Ordered,
+    ErrorDetail = RpcErrorDetail.Message,
+};
+using var adder = new RpcBuffer("MyTotal", (msgId, payload, token) =>
+{
+    int number = payload[0];
+    int seconds = payload[1];
+    if (number > 100)
+        throw new InvalidOperationException(number + " is too much to add");
+
+    // Stands in for slow work, and stops early if the caller gives up
+    if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(seconds)))
+        return null;
+
+    total += number;
+    return BitConverter.GetBytes(total);
+}, options);
+
+Console.WriteLine("Start the caller, then press Enter here to close the channel");
+Console.ReadLine();
+```
+
+The caller sends two numbers with `Post`, which asks for no answer, and then makes four requests. The second is refused, and the third gives up on a minute of work after half a second:
+
+```csharp
+using System;
+using SharedMemory;
+
+var options = new RpcBufferOptions { RemoteCancel = true };
+using var caller = new RpcBuffer("MyTotal", options);
+
+caller.Post(new byte[] { 1, 0 });
+caller.Post(new byte[] { 2, 0 });
+
+Print(caller.RemoteRequest(new byte[] { 3, 0 }, timeoutMs: 5000));
+Print(caller.RemoteRequest(new byte[] { 200, 0 }, timeoutMs: 5000));
+Print(caller.RemoteRequest(new byte[] { 50, 60 }, timeoutMs: 500));
+Print(caller.RemoteRequest(new byte[] { 4, 0 }, timeoutMs: 5000));
+
+static void Print(RpcResponse response)
+{
+    if (response.Success)
+        Console.WriteLine("Total: " + BitConverter.ToInt32(response.Data, 0));
+    else if (response.Status == RpcResponseStatus.RemoteError)
+        Console.WriteLine("The handler threw " + response.ErrorMessage);
+    else
+        Console.WriteLine("Failed: " + response.Status);
+}
+```
+
+The first program prints:
+
+```text
+Start the caller, then press Enter here to close the channel
+```
+
+The caller prints:
+
+```text
+Total: 6
+The handler threw System.InvalidOperationException: 200 is too much to add
+Failed: TimedOut
+Total: 10
+```
+
+- `Dispatch` is set at the end with the handler. Without `RpcDispatch.Ordered`, handlers run at the same time and in any order. With it, a handler must not wait for a call that needs this end to answer another one, because that one is queued behind it.
+- `Post` returns true once the message is in the channel, and false if it found no room within its timeout, which is 30 seconds unless you pass another. It doesn't tell you whether the handler ran or threw.
+- `response.Status` says why a request failed. `response.ErrorMessage` has the exception's text if the handler's end sets `ErrorDetail`. That text goes to the other process, so leave `ErrorDetail` alone if that process shouldn't see it.
+- `RemoteCancel` is set at the end that makes the requests. When one times out or you cancel it, the other end is told, and a handler that takes a `CancellationToken` as its third parameter can stop. Without `RemoteCancel`, the handler runs on.
+- `MessageSent` takes a callback that is called for each message this end sends, for logging. `Statistics.PendingRequests` and `Statistics.RunningHandlers` tell you what is under way.
+
+Everything in this example needs SharedMemory 2.5.0 at the end that uses it. The other end can still be running 2.4.0. Its handler runs for a message you `Post`, and the answer it sends back is ignored. It sends no error text, and it can't be told to stop a request you have given up on.
+
 Platforms
 ---------
 
@@ -310,7 +394,7 @@ On Linux the files in the folder are the buffers' memory, so put the folder on a
 
 The library doesn't check who owns the folder or who can write to it. Anyone who can write to it can remove or rename the files the library keeps there, and then other processes no longer find those buffers, so make it writable only by the users that share them.
 
-An `RpcBuffer` takes the folder in an `RpcBufferOptions`, which also holds the channel's sizes, `BufferCapacity` and `BufferNodeCount`. Each kind of handler has a constructor that takes options, and so does an end with no handler:
+An `RpcBuffer` takes the folder in an `RpcBufferOptions`, which also holds the channel's sizes, `BufferCapacity` and `BufferNodeCount`, and the options shown under [RpcBufferOptions](#rpcbufferoptions). Each kind of handler has a constructor that takes options, and so does an end with no handler:
 
 ```csharp
 var options = new RpcBufferOptions { UnixDirectory = "/srv/shm" };
@@ -668,7 +752,7 @@ Performance
 
 ### RPC Buffer
 
-When an `RpcBuffer` is created, a buffer capacity can be specified along with the number of nodes to be created in the underlying `CircularBuffer` instances. A message is sent within one or more packets, where a single packet is made up of a 32-byte packet header and the message payload. Ideally there should be enough room allocated within the underlying buffer to hold at least one message preferably a few (i.e. `(numberOfNodes - 1) * (bufferCapacity - 32) >= maxMessageSize`, since one node always stays free and each packet carries the header).
+When an `RpcBuffer` is created, a buffer capacity can be specified along with the number of nodes to be created in the underlying `CircularBuffer` instances. A message is sent within one or more packets, where a single packet is made up of a 32-byte packet header (36 bytes for a message sent with `Post`) and the message payload. Ideally there should be enough room allocated within the underlying buffer to hold at least one message preferably a few (i.e. `(numberOfNodes - 1) * (bufferCapacity - 32) >= maxMessageSize`, since one node always stays free and each packet carries the header).
 
 If the message payload exceeds the `bufferCapacity - packetHeaderSize`, then the message is split into multiple packets. Therefore the `RpcBuffer` message throughput depends not only upon the message size, but the relationship between the buffer capacity and the message size (i.e. how many packets are required for a single message).
 

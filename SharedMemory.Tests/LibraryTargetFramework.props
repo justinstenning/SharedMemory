@@ -8,6 +8,7 @@
     <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net35'">$(DefineConstants);LIBRARY_NET35</DefineConstants>
     <!-- The library builds with the span overloads -->
     <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net10.0' or '$(LibraryTargetFramework)' == 'netstandard2.1'">$(DefineConstants);LIBRARY_SPANS</DefineConstants>
+    <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net10.0'">$(DefineConstants);LIBRARY_NET10</DefineConstants>
     <!-- The library builds with SharedMemoryOptions.PreTouchPages: .NET Framework 4.6 and later, .NET Standard and .NET 10 -->
     <DefineConstants Condition="'$(LibraryTargetFramework)' == 'net10.0' or '$(LibraryTargetFramework)' == 'netstandard2.1' or '$(LibraryTargetFramework)' == 'netstandard2.0' or '$(LibraryTargetFramework)' == 'net47' or '$(LibraryTargetFramework)' == 'net46'">$(DefineConstants);LIBRARY_PRETOUCH</DefineConstants>
     <!-- The library build that asks for itself whether the process can emit code -->

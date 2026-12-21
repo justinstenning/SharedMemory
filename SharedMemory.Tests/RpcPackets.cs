@@ -1,5 +1,9 @@
 #if HAS_RPC_BUFFER
 using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SharedMemory;
 
@@ -125,6 +129,89 @@ namespace SharedMemoryTests
             header.PacketLength = BitConverter.ToInt32(bytes, 28);
             header.Packet = header.PayloadOffset / PacketPayload + 1;
             header.TotalPackets = header.PayloadSize == 0 ? 1 : (header.PayloadSize + PacketPayload - 1) / PacketPayload;
+            return true;
+        }
+
+        /// <summary>
+        /// The next packet in the ring, every byte that was written, or an empty array if none comes within the timeout.
+        /// </summary>
+        public static byte[] ReadPacketBytes(CircularBuffer ring, int timeoutMs)
+        {
+            var node = new byte[Capacity];
+            int read = ring.Read(node, 0, timeoutMs);
+            if (read < HeaderSize)
+            {
+                return new byte[0];
+            }
+            var packet = new byte[read];
+            Buffer.BlockCopy(node, 0, packet, 0, read);
+            return packet;
+        }
+
+        /// <summary>
+        /// A request of one packet with a 36-byte header, whose last four bytes are <paramref name="hints"/>.
+        /// </summary>
+        public static byte[] PostPacket(ulong msgId, int hints, byte[] payload)
+        {
+            return Packet(new PacketHeader
+            {
+                HeaderLength = 36,
+                Type = MessageType.RpcRequest,
+                PayloadSize = payload.Length,
+                MsgId = msgId,
+                PacketLength = payload.Length,
+            }, BitConverter.GetBytes(hints).Concat(payload).ToArray());
+        }
+
+        /// <summary>
+        /// When the last packet that an RpcBuffer sent, or is waiting to send, was first tried.
+        /// </summary>
+        public static DateTime LastWriteStarted(RpcBuffer rpc)
+        {
+            var started = typeof(RpcStatistics).GetProperty("StartWaitWriteTimestamp", BindingFlags.Instance | BindingFlags.NonPublic);
+            var last = (DateTime)started.GetValue(rpc.Statistics, null);
+            // The clock can stand still for 16 ms on .NET Framework. Let it move, so that the next send shows another time
+            WaitUntil(() => DateTime.UtcNow != last, 1000);
+            return last;
+        }
+
+        /// <summary>
+        /// Whether a send has come as far as a packet since <paramref name="before"/>. With the ring full, it has the send lock
+        /// and is waiting for room, past every look at the channel but those of that wait.
+        /// </summary>
+        public static bool HasTriedToWrite(RpcBuffer rpc, DateTime before = default(DateTime))
+        {
+            return LastWriteStarted(rpc) != before;
+        }
+
+        /// <summary>
+        /// Fills a ring, so that its writer finds no room, and returns how many nodes that took.
+        /// </summary>
+        public static int Fill(CircularBuffer ring)
+        {
+            var junk = new byte[Capacity];
+            int count = 0;
+            while (ring.Write(junk, 0, 0) > 0)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Looks at the condition every 10 ms until it holds or the time is up, and returns whether it held.
+        /// </summary>
+        public static bool WaitUntil(Func<bool> condition, int timeoutMs)
+        {
+            var watch = Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (watch.ElapsedMilliseconds > timeoutMs)
+                {
+                    return false;
+                }
+                Thread.Sleep(10);
+            }
             return true;
         }
     }

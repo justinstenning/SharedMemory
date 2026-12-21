@@ -341,6 +341,75 @@ namespace SharedMemoryTests
         }
 
         [TestMethod]
+        public void Opener_OnUnlikeRings_SizesPacketsByTheRingItWrites()
+        {
+            // Rings that no RpcBuffer made, with nodes of one size in the ring the opener reads and another in the one it writes
+            var outcomes = new List<string>();
+            foreach (var sizes in new[] { new { Reads = 256, Writes = 512 }, new { Reads = 512, Writes = 256 } })
+            {
+                var channel = name + "-" + sizes.Writes;
+                using (RpcBufferLifetimeTests.HoldOwnerRole(channel + "SharedMemory_OwnerMutex"))
+                using (var toOpener = new CircularBuffer(channel + "_Opener_SharedMemory_MMF", 10, sizes.Reads))
+                using (var fromOpener = new CircularBuffer(channel + "_Owner_SharedMemory_MMF", 10, sizes.Writes))
+                using (var opener = new RpcBuffer(channel, (Func<ulong, byte[], byte[]>)((id, payload) => { throw new InvalidOperationException(new string('x', 2000)); }),
+                    new RpcBufferOptions { ErrorDetail = RpcErrorDetail.Message }))
+                {
+                    var message = Pattern(1000, 5);
+
+                    // A request, a post, whose header is 4 bytes longer, and an error's text, which is cut to one packet
+                    opener.RemoteRequest(message, timeoutMs: 0);
+                    var request = ReadMessage(fromOpener, sizes.Writes, message);
+                    opener.Post(message);
+                    var post = ReadMessage(fromOpener, sizes.Writes, message);
+                    WritePacket(toOpener, Packet(MessageType.RpcRequest, 1, 0, new byte[] { 1 }, 1, 1));
+                    var error = ReadMessage(fromOpener, sizes.Writes, null);
+
+                    outcomes.Add($"reads {sizes.Reads}, writes {sizes.Writes}: request {request}; post {post}; error {error}");
+                }
+            }
+
+            Assert.AreEqual(
+                "reads 256, writes 512: request 480 480 40, intact True; post 476 476 48, intact True; error 480\n" +
+                "reads 512, writes 256: request 224 224 224 224 104, intact True; post 220 220 220 220 120, intact True; error 224",
+                string.Join("\n", outcomes));
+        }
+
+        /// <summary>
+        /// Reads a message's packets from the ring, up to the one that ends it: the payload bytes in each, and, if the message is
+        /// given, whether they are its bytes. Stops at a packet whose offset, length or total is not what its place, its size and the packets before it say.
+        /// </summary>
+        static string ReadMessage(CircularBuffer ring, int nodeSize, byte[] message)
+        {
+            var sizes = new List<int>();
+            var received = new List<byte>();
+            int payloadSize = -1;
+            do
+            {
+                var node = new byte[nodeSize];
+                int read = ring.Read(node, 0, 3000);
+                if (read < HeaderSize)
+                {
+                    return string.Join(" ", sizes) + ", then no packet";
+                }
+                int offset = BitConverter.ToInt32(node, 24), length = BitConverter.ToInt32(node, 28);
+                int total = BitConverter.ToInt32(node, 4);
+                if (offset != received.Count || read != node[0] + length || (total != payloadSize && payloadSize != -1))
+                {
+                    return string.Join(" ", sizes) + $", then {read} bytes that say offset {offset}, length {length} and {total} in all";
+                }
+                payloadSize = total;
+                sizes.Add(length);
+                received.AddRange(node.Skip(node[0]).Take(length));
+            }
+            while (received.Count < payloadSize);
+            if (received.Count != payloadSize)
+            {
+                return string.Join(" ", sizes) + $", which is not the {payloadSize} bytes the packets say";
+            }
+            return string.Join(" ", sizes) + (message == null ? "" : $", intact {received.SequenceEqual(message)}");
+        }
+
+        [TestMethod]
         public void RPC_Statistics_AddUpWhenUpdatedFromSeveralThreads()
         {
             // RpcBuffer counts sent messages and timeouts on whichever thread sends or times out, outside any lock
@@ -406,7 +475,7 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// Shows the tables that RpcBuffer keeps protected: requests waiting for a response, and requests still arriving.
+        /// Shows which requests are still arriving, from the table that RpcBuffer keeps protected.
         /// </summary>
         class RpcBufferProbe : RpcBuffer
         {
@@ -420,14 +489,16 @@ namespace SharedMemoryTests
             {
             }
 
-            public int PendingRequests { get { return Requests.Count; } }
+            public int PendingRequests { get { return Statistics.PendingRequests; } }
 
-            public int PartialRequests { get { return IncomingRequests.Count; } }
+            public int PartialRequests { get { return Statistics.PartialRequests; } }
 
+#pragma warning disable CS0618 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             public bool HasPartialRequest(ulong msgId)
             {
                 return IncomingRequests.ContainsKey(msgId);
             }
+#pragma warning restore CS0618
         }
     }
 }

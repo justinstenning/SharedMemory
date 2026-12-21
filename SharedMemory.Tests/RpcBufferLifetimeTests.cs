@@ -120,11 +120,11 @@ namespace SharedMemoryTests
         public void RPC_MalformedPacket_DoesNotStopTheReadThread()
         {
             var handled = new ConcurrentQueue<ulong>();
-            var owner = Own(new RpcBufferProbe(name, (msgId, payload) =>
+            var owner = Own(new RpcBuffer(name, (msgId, payload) =>
             {
                 handled.Enqueue(msgId);
                 return new byte[] { 1 };
-            }, Capacity, 10));
+            }, bufferCapacity: Capacity));
             var toOwner = Own(new CircularBuffer(name + "_Owner_SharedMemory_MMF"));
             var fromOwner = Own(new CircularBuffer(name + "_Opener_SharedMemory_MMF"));
 
@@ -142,7 +142,7 @@ namespace SharedMemoryTests
             var answered = TryReadPacket(fromOwner, 3000, out reply);
             Assert.AreEqual(
                 "answered True, a response to 8, handled 8, partial messages 0",
-                $"answered {answered}, a {reply.Type} to {reply.ResponseId}, handled {string.Join(",", handled)}, partial messages {owner.PartialRequests}"
+                $"answered {answered}, a {reply.Type} to {reply.ResponseId}, handled {string.Join(",", handled)}, partial messages {owner.Statistics.PartialRequests}"
                     .Replace("RpcResponse", "response"));
         }
 
@@ -311,7 +311,7 @@ namespace SharedMemoryTests
         /// taken as RpcBuffer takes it; on Linux and macOS a buffer under the election file's name, since RpcBuffer creates that
         /// file as a buffer's file is created.
         /// </summary>
-        static IDisposable HoldOwnerRole(string electionName)
+        internal static IDisposable HoldOwnerRole(string electionName)
         {
 #if NET
             if (!OperatingSystem.IsWindows())
@@ -405,6 +405,7 @@ namespace SharedMemoryTests
 
             public bool OnPool { get; private set; }
 
+#pragma warning disable CS0618, CS0672 // RpcRequest and the members that take it are obsolete, and tested until 3.0 removes them
             protected override Task<RpcResponse> SendMessage(MessageType msgType, RpcRequest request, byte[] payload, ulong responseMsgId = 0, int timeout = 30000, CancellationToken cancellationToken = default(CancellationToken))
             {
                 var sent = base.SendMessage(msgType, request, payload, responseMsgId, timeout, cancellationToken);
@@ -423,19 +424,7 @@ namespace SharedMemoryTests
                 Attached.Set();
                 return continued;
             }
-        }
-
-        /// <summary>
-        /// Shows the table of incoming requests still missing packets, which RpcBuffer keeps protected.
-        /// </summary>
-        class RpcBufferProbe : RpcBuffer
-        {
-            public RpcBufferProbe(string name, Func<ulong, byte[], byte[]> handler, int bufferCapacity, int bufferNodeCount)
-                : base(name, handler, bufferCapacity, bufferNodeCount: bufferNodeCount)
-            {
-            }
-
-            public int PartialRequests { get { return IncomingRequests.Count; } }
+#pragma warning restore CS0618, CS0672
         }
     }
 }
