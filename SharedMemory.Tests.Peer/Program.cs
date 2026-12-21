@@ -33,6 +33,23 @@ namespace SharedMemoryTests.Peer
     /// tryread {capacity} [{timeout ms}]
     ///                              CircularBuffer.TryRead into a byte array of that capacity, timeout 1000 by default; replies
     ///                              with the status, the length, and the bytes read as hex. Not against the .NET Framework 3.5 build
+    /// claimwrite {hex} [{timeout ms}]
+    ///                              CircularBuffer.TryClaimForWriting, the bytes copied into the node and committed, timeout 1000
+    ///                              by default; replies with the status. Not against the .NET Framework 3.5 build
+    /// claimread [{timeout ms}]     CircularBuffer.TryClaimForReading, then Release, timeout 1000 by default; replies with the
+    ///                              status, the item's length, and its bytes as hex. Not against the .NET Framework 3.5 build
+    /// batchwrite {hex},{hex}... [{timeout ms}]
+    ///                              CircularBuffer.TryClaimBatchForWriting for as many nodes as there are items, each item
+    ///                              copied into its node, then committed, timeout 1000 by default; replies with the status and
+    ///                              the items written. Not against the .NET Framework 3.5 build
+    /// batchread {max} [{timeout ms}]
+    ///                              CircularBuffer.TryClaimBatchForReading of up to max items, then Release, timeout 1000 by
+    ///                              default; replies with the status, how many items, and each item's bytes as hex, with
+    ///                              commas between. Not against the .NET Framework 3.5 build
+    /// openring {name} {full mode}  opens a CircularBuffer with that full mode: Wait, Fail or DropOldest
+    /// writenumbers {first} {count} [{timeout ms}]
+    ///                              CircularBuffer.Write of count items, each a number as four bytes, from first on, timeout
+    ///                              1000 by default; replies with how many were written and the ring's DroppedItemCount
     /// writestamped {count} {first} BufferReadWrite.Write of Stamped.Series(count, first) through a span, at offset 0. Against
     ///                              the builds with spans only
     /// readstamped {count}          BufferReadWrite.Read of count Stamped structures into a span, from offset 0; replies with
@@ -118,7 +135,25 @@ namespace SharedMemoryTests.Peer
                     return TryWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
                 case "tryread":
                     return TryRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
+                case "claimwrite":
+                    return ClaimWrite(PeerProtocol.FromHex(args.Length > 1 ? args[1] : ""), args.Length > 2 ? Number(args[2]) : 1000);
+                case "claimread":
+                    return ClaimRead(args.Length > 1 ? Number(args[1]) : 1000);
+                case "batchwrite":
+                    return BatchWrite(args[1].Split(','), args.Length > 2 ? Number(args[2]) : 1000);
+                case "batchread":
+                    return BatchRead(Number(args[1]), args.Length > 2 ? Number(args[2]) : 1000);
 #endif
+                case "openring":
+                    if (buffer != null)
+                        throw new InvalidOperationException("The peer already holds a buffer.");
+                    buffer = new CircularBuffer(args[1], InDirectory(new CircularBufferOptions
+                    {
+                        FullMode = (CircularBufferFullMode)Enum.Parse(typeof(CircularBufferFullMode), args[2]),
+                    }));
+                    return null;
+                case "writenumbers":
+                    return WriteNumbers(Number(args[1]), Number(args[2]), args.Length > 3 ? Number(args[3]) : 1000);
 #if LIBRARY_SPANS
                 case "writestamped":
                     ReadWrite().Write<Stamped>(new ReadOnlySpan<Stamped>(Stamped.Series(Number(args[1]), Number(args[2]))));
@@ -311,6 +346,106 @@ namespace SharedMemoryTests.Peer
             return status + " " + length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
         }
 
+        static string ClaimWrite(byte[] data, int timeout)
+        {
+            CircularBufferWriteClaim claim;
+            CircularBufferStatus status = Ring().TryClaimForWriting(out claim, TimeSpan.FromMilliseconds(timeout));
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(data, 0, claim.Pointer, data.Length);
+                    claim.Commit(data.Length);
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+            }
+            return status.ToString();
+        }
+
+        static string ClaimRead(int timeout)
+        {
+            CircularBufferReadClaim claim;
+            CircularBufferStatus status = Ring().TryClaimForReading(out claim, TimeSpan.FromMilliseconds(timeout));
+            var data = new byte[claim.Length];
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(claim.Pointer, data, 0, data.Length);
+                }
+                finally
+                {
+                    claim.Dispose();
+                }
+            }
+            return status + " " + data.Length.ToString(CultureInfo.InvariantCulture) + (data.Length > 0 ? " " + PeerProtocol.ToHex(data) : "");
+        }
+
+        static string BatchWrite(string[] items, int timeout)
+        {
+            CircularBufferWriteBatch batch;
+            CircularBufferStatus status = Ring().TryClaimBatchForWriting(items.Length, out batch, TimeSpan.FromMilliseconds(timeout));
+            int written = 0;
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    for (; written < batch.Count; written++)
+                    {
+                        byte[] data = PeerProtocol.FromHex(items[written]);
+                        System.Runtime.InteropServices.Marshal.Copy(data, 0, batch.GetPointer(written), data.Length);
+                        batch.SetLength(written, data.Length);
+                    }
+                    batch.Commit();
+                }
+                finally
+                {
+                    batch.Dispose();
+                }
+            }
+            return status + " " + written.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static string BatchRead(int max, int timeout)
+        {
+            CircularBufferReadBatch batch;
+            CircularBufferStatus status = Ring().TryClaimBatchForReading(max, out batch, TimeSpan.FromMilliseconds(timeout));
+            var items = new string[batch.Count];
+            if (status == CircularBufferStatus.Ok)
+            {
+                try
+                {
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        var data = new byte[batch.GetLength(i)];
+                        System.Runtime.InteropServices.Marshal.Copy(batch.GetPointer(i), data, 0, data.Length);
+                        items[i] = PeerProtocol.ToHex(data);
+                    }
+                }
+                finally
+                {
+                    batch.Dispose();
+                }
+            }
+            return status + " " + items.Length.ToString(CultureInfo.InvariantCulture) + (items.Length > 0 ? " " + string.Join(",", items) : "");
+        }
+#endif
+
+        static string WriteNumbers(int first, int count, int timeout)
+        {
+            CircularBuffer ring = Ring();
+            int written = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (ring.Write(BitConverter.GetBytes(first + i), timeout: timeout) == 4)
+                    written++;
+            }
+            return written.ToString(CultureInfo.InvariantCulture) + " " + ring.DroppedItemCount.ToString(CultureInfo.InvariantCulture);
+        }
+
         static CircularBuffer Ring()
         {
             var ring = Held() as CircularBuffer;
@@ -318,7 +453,6 @@ namespace SharedMemoryTests.Peer
                 throw new InvalidOperationException("The buffer is not a circular buffer.");
             return ring;
         }
-#endif
 
 #if LIBRARY_SPANS
         static BufferReadWrite ReadWrite()

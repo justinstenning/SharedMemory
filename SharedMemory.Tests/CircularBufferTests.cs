@@ -245,11 +245,13 @@ namespace SharedMemoryTests
             Assert.AreEqual(16, Marshal.SizeOf(typeof(SharedHeader)));
         }
 
+#pragma warning disable CS0618 // Node is obsolete, and tested until 3.0 removes it
         [TestMethod]
         public void StructSize_Node_Is32bytes()
         {
             Assert.AreEqual(32, Marshal.SizeOf(typeof(CircularBuffer.Node)));
         }
+#pragma warning restore CS0618
 
         [TestMethod]
         public void StructSize_SharedMemoryNodeHeader_Is24bytes()
@@ -965,6 +967,7 @@ namespace SharedMemoryTests
 
         #region Start-up tests (#77)
 
+#pragma warning disable CS0618 // Node, NodeHeader and ReadNodeHeader are obsolete, and tested until 3.0 removes them
         /// <summary>
         /// An owner that can put its node header and node list back into the state that an opener in another
         /// process sees while the owner is still initialising them.
@@ -991,11 +994,9 @@ namespace SharedMemoryTests
                 }
             }
 
-#pragma warning disable CS0618 // NodeHeader and ReadNodeHeader are obsolete, and tested until 3.0 removes them
             NodeHeader* SharedNodeHeader
             {
                 get { return (NodeHeader*)(BufferStartPtr + NodeHeaderOffset); }
-#pragma warning restore CS0618
             }
 
             /// <summary>
@@ -1016,6 +1017,7 @@ namespace SharedMemoryTests
                     this[i]->Next = 0;
             }
         }
+#pragma warning restore CS0618
 
         [TestMethod]
         public void Constructor_Producer_WritesNodeCountAfterNodeList()
