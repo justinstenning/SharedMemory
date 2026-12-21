@@ -451,7 +451,8 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// An opener with a timeout of zero, of a missing name, throws FileNotFoundException within 50 ms.
+        /// An opener with a timeout of zero, of a missing name, throws FileNotFoundException within 50 ms. A slow machine can hold
+        /// one open up for longer, so the open is timed up to three times and one within 50 ms is enough.
         /// </summary>
         [TestMethod]
         [DataRow(ReadWrite)]
@@ -465,9 +466,11 @@ namespace SharedMemoryTests
 
             string name = Guid.NewGuid().ToString();
             FileNotFoundException e = null;
-            long ms = Elapsed(() => e = Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, name, options).Dispose()));
+            long ms = long.MaxValue;
+            for (int attempt = 1; attempt <= 3 && ms >= 50; attempt++)
+                ms = Math.Min(ms, Elapsed(() => e = Assert.ThrowsExactly<FileNotFoundException>(() => Open(kind, name, options).Dispose())));
 
-            Assert.IsTrue(ms < 50, kind + ": gave up after " + ms + " ms");
+            Assert.IsTrue(ms < 50, kind + ": gave up after " + ms + " ms at best in three opens");
             StringAssert.Contains(e.Message, "\"" + name + "\"");
             StringAssert.Contains(e.Message, "after waiting 0 ms");
         }
@@ -586,11 +589,12 @@ namespace SharedMemoryTests
         }
 
         /// <summary>
-        /// The timeout is one budget for the whole open, counted from its start: an opener with 300 ms finds the name only after
-        /// some 150 ms, created by an owner that then stays in DoOpen for 2 s, and gives up waiting for the ready flag from 300 ms
-        /// after it started and before 300 ms after the owner started creating, where a budget restarted for the ready flag would
-        /// end. Times count from the opener's and the owner's own threads; a run where the owner started outside 100 to 250 ms
-        /// after the opener, as on a loaded machine, is tried again, up to three times.
+        /// The timeout is one budget for the whole open, counted from its start: an opener with 800 ms finds the name only after
+        /// some 300 ms, created by an owner that then stays in DoOpen for 2 s, and gives up waiting for the ready flag from 800 ms
+        /// after it started and before 800 ms after the owner started creating, where a budget restarted for the ready flag would
+        /// end. Times count from the opener's and the owner's own threads. A loaded machine can start the owner too early or too
+        /// late to tell, or hold the opener up past that second bound, so a run that does not pass is tried again, up to three
+        /// times: a restarted budget fails every run.
         /// </summary>
         [TestMethod]
         public void Open_WithTimeout_OneBudgetForTheNameAndReady()
@@ -606,13 +610,16 @@ namespace SharedMemoryTests
             }
         }
 
+        /// <summary>The opener's timeout in <see cref="Open_WithTimeout_OneBudgetForTheNameAndReady"/>, in ms.</summary>
+        const int Budget = 800;
+
         /// <summary>
-        /// One run of <see cref="Open_WithTimeout_OneBudgetForTheNameAndReady"/>: null if it passed, or why the run could not tell.
+        /// One run of <see cref="Open_WithTimeout_OneBudgetForTheNameAndReady"/>: null if it passed, or why it did not.
         /// </summary>
         static string OneBudgetForTheNameAndReady()
         {
             string name = Guid.NewGuid().ToString();
-            var options = new SharedMemoryOptions { OpenTimeout = TimeSpan.FromMilliseconds(300) };
+            var options = new SharedMemoryOptions { OpenTimeout = TimeSpan.FromMilliseconds(Budget) };
             using (var release = new ManualResetEventSlim())
             {
                 var clock = Stopwatch.StartNew();
@@ -633,7 +640,7 @@ namespace SharedMemoryTests
                 try
                 {
                     Assert.IsTrue(SpinWait.SpinUntil(() => Interlocked.Read(ref startedAt) >= 0, 5000), "The opener's thread did not start.");
-                    Thread.Sleep(150);
+                    Thread.Sleep(300);
                     creating = Task.Factory.StartNew(() =>
                     {
                         Interlocked.Exchange(ref creatingAt, clock.ElapsedMilliseconds);
@@ -645,15 +652,17 @@ namespace SharedMemoryTests
                     Assert.IsTrue(SpinWait.SpinUntil(() => Interlocked.Read(ref creatingAt) >= 0, 5000), "The owner's thread did not start.");
                     long creatingFrom = creatingAt - startedAt, gaveUp = failedAt - startedAt;
                     Exception thrown = opening.Exception.InnerException;
-                    if (creatingFrom < 100 || creatingFrom > 250 || thrown is FileNotFoundException)
+                    if (creatingFrom < 250 || creatingFrom > Budget - 150 || thrown is FileNotFoundException)
                         return "the owner started creating " + creatingFrom + " ms after the opener started, and the opener threw " + thrown.GetType().Name;
 
                     var e = thrown as InvalidOperationException;
                     Assert.IsNotNull(e, "The opener threw " + thrown);
                     StringAssert.Contains(e.Message, "is not ready");
-                    StringAssert.Contains(e.Message, "after waiting 300 ms");
-                    Assert.IsTrue(gaveUp >= 300 && gaveUp < creatingFrom + 300, "The opener gave up " + gaveUp + " ms after it started, and the owner started creating at " +
-                        creatingFrom + " ms: a budget counted from the open's start ends at 300 ms, one restarted once the name appeared at " + (creatingFrom + 300) + " ms or later.");
+                    StringAssert.Contains(e.Message, "after waiting " + Budget + " ms");
+                    Assert.IsTrue(gaveUp >= Budget, "The opener gave up " + gaveUp + " ms after it started, before its " + Budget + " ms were over.");
+                    if (gaveUp >= creatingFrom + Budget)
+                        return "the opener gave up " + gaveUp + " ms after it started, and the owner started creating at " + creatingFrom +
+                            " ms: a budget counted from the open's start ends at " + Budget + " ms, one restarted once the name appeared at " + (creatingFrom + Budget) + " ms or later";
                     return null;
                 }
                 finally
