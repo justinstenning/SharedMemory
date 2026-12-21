@@ -1126,7 +1126,7 @@ namespace SharedMemory
                 overrides = 1;
                 if (GetType() != typeof(CircularBuffer))
                 {
-#if NET10_0_OR_GREATER
+#if NETCORE
                     // Asked of a delegate, as the constructor asks for the reservations
                     NodeDelegate method = methodName == "PostNode" ? new NodeDelegate(PostNode) : new NodeDelegate(ReturnNode);
                     if (method.Method.DeclaringType != typeof(CircularBuffer))
@@ -1145,7 +1145,7 @@ namespace SharedMemory
             return overrides == 2;
         }
 
-#if NET10_0_OR_GREATER
+#if NETCORE
         private delegate void NodeDelegate(Node* node);
 #endif
 
