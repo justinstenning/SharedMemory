@@ -1436,7 +1436,7 @@ namespace SharedMemory
             CheckLength(length);
             CheckRange(bufferPosition, length, "bufferPosition");
 #if NETCORE
-            Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, BufferSize - bufferPosition, length);
+            Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, length, length);
 #else
             UnsafeNativeMethods.CopyMemory(new IntPtr(BufferStartPtr + bufferPosition), source, (uint)length);
 #endif
