@@ -152,7 +152,7 @@ namespace SharedMemoryTests
                 string all = string.Join(", ", elapsed.Select(e => e.ToString("F1")));
                 Console.WriteLine("WaitOne(" + Timeout + ") returned after " + all + " ms");
                 Assert.IsTrue(elapsed.All(e => e >= Timeout - early), "A wait returned before its timeout: " + all);
-                Assert.IsTrue(elapsed.OrderBy(e => e).ElementAt(elapsed.Length / 2) <= Timeout + late, "The waits returned late: " + all);
+                TimeBound.AtMost(elapsed.OrderBy(e => e).ElementAt(elapsed.Length / 2), Timeout + late, "The waits returned late: " + all);
             }
         }
 

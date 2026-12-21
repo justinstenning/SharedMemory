@@ -274,7 +274,7 @@ namespace SharedMemoryTests
                 timer.Stop();
 
                 CollectionAssert.AreEqual(Item(5), buffer);
-                Assert.IsTrue(timer.ElapsedMilliseconds < 100, String.Format("22 calls with timeout 0 took {0} ms", timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, 100, String.Format("22 calls with timeout 0 took {0} ms", timer.ElapsedMilliseconds));
             }
         }
 
@@ -303,7 +303,7 @@ namespace SharedMemoryTests
                 var timer = Stopwatch.StartNew();
                 Assert.AreEqual(0, opener.Read(buffer, timeout: LongTimeout));
                 Console.WriteLine("Read of the empty ring returned after {0} ms", timer.ElapsedMilliseconds);
-                Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, String.Format("Read(timeout: {0}) of an empty ring after the owner shut down took {1} ms", LongTimeout, timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, PromptLimit, String.Format("Read(timeout: {0}) of an empty ring after the owner shut down took {1} ms", LongTimeout, timer.ElapsedMilliseconds));
             }
         }
 
@@ -326,7 +326,7 @@ namespace SharedMemoryTests
                 var timer = Stopwatch.StartNew();
                 Assert.AreEqual(0, opener.Write(Item(3), timeout: LongTimeout));
                 Console.WriteLine("Write to the full ring returned after {0} ms", timer.ElapsedMilliseconds);
-                Assert.IsTrue(timer.ElapsedMilliseconds < PromptLimit, String.Format("Write(timeout: {0}) to a full ring after the owner shut down took {1} ms", LongTimeout, timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, PromptLimit, String.Format("Write(timeout: {0}) to a full ring after the owner shut down took {1} ms", LongTimeout, timer.ElapsedMilliseconds));
 
                 var buffer = new byte[NodeSize];
                 Assert.AreEqual(NodeSize, opener.Read(buffer));
@@ -363,7 +363,7 @@ namespace SharedMemoryTests
                 long afterShutdown = MillisecondsBetween(shutDown, outcome.Returned);
                 Console.WriteLine("{0} returned {1} {2} ms after the owner shut down", call, outcome.Value, afterShutdown);
                 Assert.AreEqual(0, outcome.Value);
-                Assert.IsTrue(afterShutdown < PromptLimit, String.Format("{0}(timeout: {1}) returned {2} ms after the owner shut down", call, LongTimeout, afterShutdown));
+                TimeBound.Below(afterShutdown, PromptLimit, String.Format("{0}(timeout: {1}) returned {2} ms after the owner shut down", call, LongTimeout, afterShutdown));
                 Assert.IsTrue(opener.ShuttingDown);
             }
         }
@@ -399,7 +399,7 @@ namespace SharedMemoryTests
                 long afterClose = MillisecondsBetween(closed, outcome.Returned);
                 Console.WriteLine("{0} returned {1} {2} ms after its instance closed", call, outcome.Value, afterClose);
                 Assert.AreEqual(0, outcome.Value);
-                Assert.IsTrue(afterClose < PromptLimit, String.Format("{0} returned {1} ms after its instance closed", call, afterClose));
+                TimeBound.Below(afterClose, PromptLimit, String.Format("{0} returned {1} ms after its instance closed", call, afterClose));
                 var thrown = Assert.ThrowsExactly<ObjectDisposedException>(() => waiting());
                 Assert.AreEqual(name, thrown.ObjectName);
             }

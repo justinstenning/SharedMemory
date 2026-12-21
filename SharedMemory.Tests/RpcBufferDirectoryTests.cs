@@ -343,7 +343,7 @@ namespace SharedMemoryTests
                     watch.Stop();
                     Console.WriteLine(what + ": " + watch.ElapsedMilliseconds + " ms: " + e.Message);
                     Assert.AreEqual("The folder '" + directory + "/' for shared memory '" + name + "' does not exist or is not a folder.", e.Message, what);
-                    Assert.IsTrue(watch.ElapsedMilliseconds < 100, what + ": thrown after " + watch.ElapsedMilliseconds + " ms, not at once");
+                    TimeBound.Below(watch.ElapsedMilliseconds, 100, what + ": thrown after " + watch.ElapsedMilliseconds + " ms, not at once");
                     AssertNothingMade(root, name);
                 }
             }

@@ -538,7 +538,7 @@ namespace SharedMemoryTests
 
                 var watch = Stopwatch.StartNew();
                 Assert.AreEqual(CircularBufferStatus.Ok, ring.TryWrite(new byte[] { 9 }, LongTimeout), "A write after the release");
-                Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
+                TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The write returned after " + watch.ElapsedMilliseconds + " ms");
 
                 foreach (byte expected in new byte[] { 2, 3, 9 })
                     CollectionAssert.AreEqual(new[] { expected }, ReadItem(ring));
@@ -593,7 +593,7 @@ namespace SharedMemoryTests
 
                     var watch = Stopwatch.StartNew();
                     opener.Close();
-                    Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
+                    TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
                     Assert.IsTrue(mapping.IsMapped, "The memory should stay mapped while the claim is live");
                     Assert.AreEqual(NodeSize, claim.Capacity);
 
@@ -677,7 +677,7 @@ namespace SharedMemoryTests
 
                     var watch = Stopwatch.StartNew();
                     opener.Close();
-                    Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
+                    TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "Close returned after " + watch.ElapsedMilliseconds + " ms");
                     Assert.IsTrue(mapping.IsMapped, "The memory should stay mapped while the claim is live");
 
                     Assert.AreEqual(item.Length, claim.Length);
@@ -1073,11 +1073,12 @@ namespace SharedMemoryTests
                         long elapsed = watch.ElapsedMilliseconds;
                         Assert.AreEqual(CircularBufferStatus.TimedOut, status);
                         Assert.AreEqual(0, size, "The claim should be one that was never made");
-                        Assert.IsTrue(elapsed >= TimedLower && elapsed <= PromptLimit, "The call returned after " + elapsed + " ms");
+                        Assert.IsTrue(elapsed >= TimedLower, "The call returned after " + elapsed + " ms");
+                        TimeBound.AtMost(elapsed, PromptLimit, "The call returned after " + elapsed + " ms");
 
                         watch = Stopwatch.StartNew();
                         Assert.AreEqual(CircularBufferStatus.TimedOut, Claim(ring, call, TimeSpan.Zero));
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call with no timeout returned after " + watch.ElapsedMilliseconds + " ms");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call with no timeout returned after " + watch.ElapsedMilliseconds + " ms");
                         AssertNothingWasClaimed(ring, call);
                     }
                     break;
@@ -1093,7 +1094,7 @@ namespace SharedMemoryTests
                         CircularBufferStatus status = Claim(opener, call, LongTimeout, CancellationToken.None, out size);
                         Assert.AreEqual(CircularBufferStatus.Closed, status);
                         Assert.AreEqual(0, size, "The claim should be one that was never made");
-                        Assert.IsTrue(watch.ElapsedMilliseconds <= PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
+                        TimeBound.AtMost(watch.ElapsedMilliseconds, PromptLimit, "The call returned after " + watch.ElapsedMilliseconds + " ms");
 
                         // With an item to read, or a node to write, the call takes it as before the owner shut down
                         if (call == "read")
@@ -1134,7 +1135,8 @@ namespace SharedMemoryTests
 
                         Assert.AreEqual(CircularBufferStatus.Closed, Finish(waiting));
                         long after = Interlocked.Read(ref returned) - closed;
-                        Assert.IsTrue(closed - begun >= 100 && after <= PromptLimit, "The call returned " + after + " ms after its instance closed");
+                        Assert.IsTrue(closed - begun >= 100, "The call returned " + after + " ms after its instance closed");
+                        TimeBound.AtMost(after, PromptLimit, "The call returned " + after + " ms after its instance closed");
                         AssertNothingWasClaimed(owner, call);
                     }
                     break;
@@ -1181,7 +1183,8 @@ namespace SharedMemoryTests
 
                         Assert.ThrowsExactly<OperationCanceledException>(() => Finish(waiting));
                         long after = Interlocked.Read(ref threw) - cancelled;
-                        Assert.IsTrue(cancelled - begun >= 100 && after <= PromptLimit, "The call threw " + after + " ms after the cancel");
+                        Assert.IsTrue(cancelled - begun >= 100, "The call threw " + after + " ms after the cancel");
+                        TimeBound.AtMost(after, PromptLimit, "The call threw " + after + " ms after the cancel");
                         AssertNothingWasClaimed(ring, call);
                     }
                     break;

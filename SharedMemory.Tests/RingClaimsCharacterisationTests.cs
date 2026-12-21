@@ -117,7 +117,8 @@ namespace SharedMemoryTests
                 long elapsed = watch.ElapsedMilliseconds;
 
                 Assert.AreEqual(0, written);
-                Assert.IsTrue(elapsed >= TimedLower && elapsed <= PromptLimit, "The write returned after " + elapsed + " ms");
+                Assert.IsTrue(elapsed >= TimedLower, "The write returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The write returned after " + elapsed + " ms");
                 AssertHoldsEveryItem(ring);
             }
         }
@@ -137,13 +138,14 @@ namespace SharedMemoryTests
                 CircularBufferStatus status = ring.TryWrite(Item(9), TimeSpan.FromMilliseconds(100));
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.AreEqual(CircularBufferStatus.TimedOut, status);
-                Assert.IsTrue(elapsed >= TimedLower && elapsed <= PromptLimit, "The write returned after " + elapsed + " ms");
+                Assert.IsTrue(elapsed >= TimedLower, "The write returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The write returned after " + elapsed + " ms");
 
                 watch = Stopwatch.StartNew();
                 status = ring.TryWrite(Item(9), TimeSpan.Zero);
                 elapsed = watch.ElapsedMilliseconds;
                 Assert.AreEqual(CircularBufferStatus.TimedOut, status);
-                Assert.IsTrue(elapsed <= PromptLimit, "The write with no timeout returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The write with no timeout returned after " + elapsed + " ms");
 
                 AssertHoldsEveryItem(ring);
             }
@@ -166,14 +168,14 @@ namespace SharedMemoryTests
                 int written = opener.Write(Item(9), timeout: LongTimeout);
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.AreEqual(0, written);
-                Assert.IsTrue(elapsed <= PromptLimit, "The write returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The write returned after " + elapsed + " ms");
 
 #if !LIBRARY_NET35
                 watch = Stopwatch.StartNew();
                 CircularBufferStatus status = opener.TryWrite(Item(9), TimeSpan.FromMilliseconds(LongTimeout));
                 elapsed = watch.ElapsedMilliseconds;
                 Assert.AreEqual(CircularBufferStatus.Closed, status);
-                Assert.IsTrue(elapsed <= PromptLimit, "The TryWrite returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The TryWrite returned after " + elapsed + " ms");
 #endif
 
                 AssertHoldsEveryItem(opener);
@@ -207,7 +209,7 @@ namespace SharedMemoryTests
                 Assert.AreEqual(NodeSize, reader.Result);
                 CollectionAssert.AreEqual(Item(7), buffer);
                 long waited = Interlocked.Read(ref returned) - wrote;
-                Assert.IsTrue(waited <= PromptLimit, "The reader returned " + waited + " ms after the write");
+                TimeBound.AtMost(waited, PromptLimit, "The reader returned " + waited + " ms after the write");
             }
         }
 
@@ -240,7 +242,7 @@ namespace SharedMemoryTests
                 Assert.IsTrue(writer.Wait(LongTimeout * 2), "The writer did not return");
                 Assert.AreEqual(NodeSize, writer.Result);
                 long waited = Interlocked.Read(ref returned) - read;
-                Assert.IsTrue(waited <= PromptLimit, "The writer returned " + waited + " ms after the read");
+                TimeBound.AtMost(waited, PromptLimit, "The writer returned " + waited + " ms after the read");
 
                 // The items left, in order, the blocked writer's last
                 for (byte i = 2; i <= NodeCount; i++)
@@ -284,7 +286,7 @@ namespace SharedMemoryTests
                 Assert.IsTrue(readers.All(r => r.Result != null), "A reader returned without an item");
                 CollectionAssert.AreEqual(new byte[] { 1, 2 }, readers.Select(r => r.Result[0]).OrderBy(b => b).ToArray());
                 long slower = Math.Max(Interlocked.Read(ref returned[0]), Interlocked.Read(ref returned[1])) - wrote;
-                Assert.IsTrue(slower <= PromptLimit, "The slower reader returned " + slower + " ms after the writes");
+                TimeBound.AtMost(slower, PromptLimit, "The slower reader returned " + slower + " ms after the writes");
             }
         }
 

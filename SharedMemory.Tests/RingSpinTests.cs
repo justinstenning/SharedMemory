@@ -222,7 +222,8 @@ namespace SharedMemoryTests
                 var watch = Stopwatch.StartNew();
                 Assert.IsFalse(Call(ring, call, 50));
                 long elapsed = watch.ElapsedMilliseconds;
-                Assert.IsTrue(elapsed >= 50 - 16 && elapsed <= PromptLimit, "The call returned after " + elapsed + " ms");
+                Assert.IsTrue(elapsed >= 50 - 16, "The call returned after " + elapsed + " ms");
+                TimeBound.AtMost(elapsed, PromptLimit, "The call returned after " + elapsed + " ms");
                 Assert.IsTrue(steps.LooksBeforeTheFirstWait > 51, "The call should have spun to its deadline: " + steps.LooksBeforeTheFirstWait + " looks");
                 // The hook is told of a wait before the call finds that its deadline has passed
                 Assert.AreEqual(1, steps.Count(CircularBuffer.RingStep.Waiting), "The call should have spun to its deadline, and not waited");

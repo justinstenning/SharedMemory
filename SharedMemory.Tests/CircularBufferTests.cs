@@ -940,7 +940,7 @@ namespace SharedMemoryTests
                     Assert.AreEqual(0, smr.Write(data, timeout: 0));
                 timer.Stop();
 
-                Assert.IsTrue(timer.ElapsedMilliseconds < 50, String.Format("10 writes to a full ring with timeout 0 took {0} ms", timer.ElapsedMilliseconds));
+                TimeBound.Below(timer.ElapsedMilliseconds, 50, String.Format("10 writes to a full ring with timeout 0 took {0} ms", timer.ElapsedMilliseconds));
             }
         }
 

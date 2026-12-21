@@ -76,9 +76,10 @@ namespace SharedMemoryTests
                 long minusTwo = timer.ElapsedMilliseconds;
 
                 Console.WriteLine("{0} lock at a closed gate: timeout 0 returned after {1} ms, 100 after {2} ms, -2 threw after {3} ms", kind, zero, hundred, minusTwo);
-                Assert.IsTrue(zero < PromptLimit, String.Format("Timeout 0 returned after {0} ms", zero));
-                Assert.IsTrue(hundred >= TimedCallMinimum && hundred < TimedCallLimit, String.Format("Timeout 100 returned after {0} ms", hundred));
-                Assert.IsTrue(minusTwo < PromptLimit, String.Format("-2 threw after {0} ms", minusTwo));
+                TimeBound.Below(zero, PromptLimit, String.Format("Timeout 0 returned after {0} ms", zero));
+                Assert.IsTrue(hundred >= TimedCallMinimum, String.Format("Timeout 100 returned after {0} ms", hundred));
+                TimeBound.Below(hundred, TimedCallLimit, String.Format("Timeout 100 returned after {0} ms", hundred));
+                TimeBound.Below(minusTwo, PromptLimit, String.Format("-2 threw after {0} ms", minusTwo));
 
                 Release(owner, Other(kind));
                 Assert.IsTrue(Acquire(opener, kind, 0), kind + " lock, timeout 0, once the " + Other(kind) + " lock is released");
