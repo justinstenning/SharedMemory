@@ -95,8 +95,8 @@ namespace SharedMemory
         /// Event signaled when data has been written if the reading index has caught up to the writing index
         /// </summary>
         /// <remarks>Obsolete. Null on Linux and macOS, where the named events are not <see cref="EventWaitHandle"/>s. The buffer waits on and signals its own
-        /// event, so a handle a subclass assigns here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// event, so a handle a subclass assigns here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle DataExists
         {
             get { return _dataExistsHandle; }
@@ -107,8 +107,8 @@ namespace SharedMemory
         /// Event signaled when a node becomes available after reading if the writing index has caught up to the reading index
         /// </summary>
         /// <remarks>Obsolete. Null on Linux and macOS, where the named events are not <see cref="EventWaitHandle"/>s. The buffer waits on and signals its own
-        /// event, so a handle a subclass assigns here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// event, so a handle a subclass assigns here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. Read and Write wait on and signal the buffer's own event, and a handle assigned here is not used. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle NodeAvailable
         {
             get { return _nodeAvailableHandle; }
@@ -1325,7 +1325,13 @@ namespace SharedMemory
                 }
 
                 // Move the pointer one forward
-                Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->WriteEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // WriteEnd moved on between its read and the flag's swap, so the flag was not for that pass: it is the node's
+                    // next post, made before WriteEnd came round to it. Give it back, or WriteEnd would stop there for good
+                    Interlocked.Exchange(ref node->DoneWrite, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                 // Signal the "data exists" event if read threads are waiting
@@ -2292,7 +2298,12 @@ namespace SharedMemory
                 }
 
                 // Move the pointer forward one node
-                Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex);
+                if (Interlocked.CompareExchange(ref _nodeHeader->ReadEnd, Next(blockIndex), blockIndex) != blockIndex)
+                {
+                    // As in PostNode: the flag was the node's next return, made before ReadEnd came round to it
+                    Interlocked.Exchange(ref node->DoneRead, 1);
+                    continue;
+                }
 #pragma warning restore 0420
 
                // If a writer thread is waiting on "node available" signal the event

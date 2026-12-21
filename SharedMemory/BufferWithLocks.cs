@@ -58,8 +58,8 @@ namespace SharedMemory
         /// An event handle used for blocking write operations.
         /// </summary>
         /// <remarks>Obsolete: to hold writes back, use <see cref="AcquireReadLock"/> and <see cref="ReleaseReadLock"/>. Null on Linux and macOS, where the
-        /// named events are not <see cref="EventWaitHandle"/>s; writes still block there. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. To hold writes back, use AcquireReadLock and ReleaseReadLock. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// named events are not <see cref="EventWaitHandle"/>s; writes still block there. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. To hold writes back, use AcquireReadLock and ReleaseReadLock. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle WriteWaitEvent
         {
             get { return _writeEvent.WaitHandle; }
@@ -69,8 +69,8 @@ namespace SharedMemory
         /// An event handle used for blocking read operations.
         /// </summary>
         /// <remarks>Obsolete: to hold reads back, use <see cref="AcquireWriteLock"/> and <see cref="ReleaseWriteLock"/>. Null on Linux and macOS, where the
-        /// named events are not <see cref="EventWaitHandle"/>s; reads still block there. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.</remarks>
-        [Obsolete("Set on Windows only, and null on Linux and macOS. To hold reads back, use AcquireWriteLock and ReleaseWriteLock. It becomes an error in SharedMemory 2.5.0 and is removed in 3.0.")]
+        /// named events are not <see cref="EventWaitHandle"/>s; reads still block there. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.</remarks>
+        [Obsolete("Set on Windows only, and null on Linux and macOS. To hold reads back, use AcquireWriteLock and ReleaseWriteLock. Using it is a compile error from SharedMemory 2.5.0, and it is removed in 3.0.", error: true)]
         protected EventWaitHandle ReadWaitEvent
         {
             get { return _readEvent.WaitHandle; }
