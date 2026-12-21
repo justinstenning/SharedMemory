@@ -117,7 +117,7 @@ namespace SharedMemory
         {
             get
             {
-#if NET10_0_OR_GREATER
+#if NETCORE
                 return Marshal.SizeOf<SharedHeader>();
 #else
                 return Marshal.SizeOf(typeof(SharedHeader));
@@ -483,6 +483,12 @@ namespace SharedMemory
                     }
                     else if (IsOwnerOfSharedMemory)
                         SetReady();
+#if NET46Plus
+                    // Last, once nothing can refuse the buffer, and after the ready flag, so that a long touch never keeps a
+                    // waiting opener from it
+                    if (options.PreTouch)
+                        TouchPages();
+#endif
                     return true;
                 }
             }
@@ -1237,6 +1243,36 @@ namespace SharedMemory
                 throw new ArgumentException("There are not enough bytes remaining in the buffer for " + length + " bytes at position " + bufferPosition + ": the buffer holds " + limit + " bytes.", paramName);
         }
 
+#if NET46Plus
+        /// <summary>
+        /// Uses every page of this instance's view once, the shared header's included, so that this process has all of the
+        /// buffer's memory before its first read or write: <see cref="SharedMemoryOptions.PreTouchPages"/>.
+        /// </summary>
+        /// <remarks>
+        /// Each touch adds zero to the first four bytes of a page with an interlocked instruction. That is a write to the
+        /// processor, so the operating system gives the process a page it can write to, where a read can leave the
+        /// first write to each page with more to do. It stores the value it read in the same atomic step, so a write by another thread or
+        /// process is never undone: it lands before the add or after it. Pages are at least 4,096 bytes everywhere the library
+        /// runs, and where they are larger a page is touched more than once. The view starts on a page boundary and its last
+        /// page is mapped whole, so the four bytes are inside the mapping even where the buffer ends within them.
+        /// </remarks>
+        private void TouchPages()
+        {
+            if (!TryEnter())
+                return;
+            try
+            {
+                long size = SharedMemorySize;
+                for (long offset = 0; offset < size; offset += 4096)
+                    Interlocked.Add(ref *(int*)(ViewPtr + offset), 0);
+            }
+            finally
+            {
+                Exit();
+            }
+        }
+#endif
+
         /// <summary>
         /// How many bytes from <see cref="BufferStartPtr"/> reads and writes may reach: <see cref="BufferSize"/>. An opener that read
         /// the header before its owner had written the size there (#95) has no size, and mapped all of the shared memory instead:
@@ -1437,6 +1473,10 @@ namespace SharedMemory
             CheckRange(bufferPosition, length, "bufferPosition");
 #if NETCORE
             Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, length, length);
+#elif NET46Plus
+            // The length as the destination's size: CheckRange has already held it to what may be reached, and BufferSize is
+            // not above zero for an opener that found no size in the header
+            Buffer.MemoryCopy((void*)source, BufferStartPtr + bufferPosition, length, length);
 #else
             UnsafeNativeMethods.CopyMemory(new IntPtr(BufferStartPtr + bufferPosition), source, (uint)length);
 #endif
@@ -1632,7 +1672,7 @@ namespace SharedMemory
         {
             CheckLength(length);
             CheckRange(bufferPosition, length, "bufferPosition");
-#if NETCORE
+#if NET46Plus
             Buffer.MemoryCopy(BufferStartPtr + bufferPosition, (void*)destination, length, length);
 #else
             UnsafeNativeMethods.CopyMemory(destination, new IntPtr(BufferStartPtr + bufferPosition), (uint)length);

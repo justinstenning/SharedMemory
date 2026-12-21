@@ -50,28 +50,28 @@ Usage: https://github.com/justinstenning/SharedMemory</Description>
     <InternalsVisibleTo Include="SharedMemory.Tests" />
   </ItemGroup>
 
-  <!-- SPANS: the builds with the span overloads, netstandard2.1 and net10.0 -->
+  <!-- SPANS: the builds with the span overloads, netstandard2.1 and net10.0. NET46Plus: the builds from .NET Framework 4.6 up -->
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net10.0'">
-    <DefineConstants>NETCORE;NET40Plus;SPANS</DefineConstants>
+    <DefineConstants>NETCORE;NET40Plus;NET46Plus;SPANS</DefineConstants>
     <!-- The net10.0 build works in an app published with Native AOT, and in a trimmed one. This turns on the trim, AOT and
          single-file analyzers for it, and marks the assembly as trimmable. -->
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'netstandard2.1'">
-    <DefineConstants>NETCORE;NETCORE3_0;NET40Plus;SPANS</DefineConstants>
+    <DefineConstants>NETCORE;NETCORE3_0;NET40Plus;NET46Plus;SPANS</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'netstandard2.0'">
-    <DefineConstants>NETCORE;NETCORE2_0;NET40Plus</DefineConstants>
+    <DefineConstants>NETCORE;NETCORE2_0;NET40Plus;NET46Plus</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net47'">
-    <DefineConstants>NET45;NETFULL;NET40Plus</DefineConstants>
+    <DefineConstants>NET45;NETFULL;NET40Plus;NET46Plus</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net46'">
-    <DefineConstants>NET45;NETFULL;NET40Plus</DefineConstants>
+    <DefineConstants>NET45;NETFULL;NET40Plus;NET46Plus</DefineConstants>
   </PropertyGroup>
   
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net45'">
@@ -89,6 +89,13 @@ Usage: https://github.com/justinstenning/SharedMemory</Description>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
     <PackageReference Include="System.Reflection.Emit.Lightweight">
       <Version>4.7.0</Version>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The .NET Standard builds copy structures with Unsafe, which is part of .NET itself from .NET Core 3.0 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'netstandard2.1'">
+    <PackageReference Include="System.Runtime.CompilerServices.Unsafe">
+      <Version>4.5.3</Version>
     </PackageReference>
   </ItemGroup>
 

@@ -173,6 +173,37 @@ jobs:
         shell: bash
         run: ./artifacts/aot/SharedMemory.Tests.NativeAot --peer artifacts/jit/SharedMemory.Tests.NativeAot.dll
 
+  # The same app compiled with the library's .NET Standard 2.1 build, which is the build an app on .NET 8 or 9 takes from the
+  # package. That build has shared memory only on Windows, so the job runs there. The second process is the app on the JIT,
+  # with the .NET 10 build.
+  native-aot-netstandard:
+    name: native-aot-netstandard (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Publish with Native AOT against the .NET Standard 2.1 build
+        run: dotnet publish SharedMemory.Tests.NativeAot -c Release -p:LibraryTargetFramework=netstandard2.1 -o artifacts/aot
+
+      - name: Build the same app for the JIT
+        run: dotnet build SharedMemory.Tests.NativeAot -c Release -p:PublishAot=false -o artifacts/jit
+
+      # The app prints which build of the library it was compiled with: the job fails if that is not the .NET Standard 2.1 one.
+      - name: Run
+        shell: bash
+        run: |
+          ./artifacts/aot/SharedMemory.Tests.NativeAot --peer artifacts/jit/SharedMemory.Tests.NativeAot.dll | tee artifacts/run.txt
+          grep -q "SharedMemory built for .NETStandard,Version=v2.1" artifacts/run.txt
+
   # Builds each program in the README's Example Usage from the README's own text, runs each sample as two processes, and
   # compares what they print with what the README says.
   readme-samples:

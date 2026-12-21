@@ -7,6 +7,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <IsPackable>false</IsPackable>
+
+    <!-- The build of the library the app is compiled with: net10.0, or with -p:LibraryTargetFramework=netstandard2.1 the
+         build that an app on .NET 8 or 9 gets from the package. -->
+    <LibraryTargetFramework Condition="'$(LibraryTargetFramework)' == ''">net10.0</LibraryTargetFramework>
   </PropertyGroup>
 
   <!-- dotnet publish compiles this app ahead of time, with the library in it. A warning from the trim or AOT analysis, of the
@@ -19,7 +23,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\SharedMemory\SharedMemory.csproj" SetTargetFramework="TargetFramework=net10.0" />
+    <ProjectReference Include="..\SharedMemory\SharedMemory.csproj" SetTargetFramework="TargetFramework=$(LibraryTargetFramework)" GlobalPropertiesToRemove="LibraryTargetFramework" />
   </ItemGroup>
 
 </Project>

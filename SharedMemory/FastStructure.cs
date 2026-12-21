@@ -28,11 +28,13 @@ using System.Linq;
 using System.Reflection;
 #if NET10_0_OR_GREATER
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 #else
 using System.Reflection.Emit;
 #endif
-#if SPANS
+#if NETCORE
+using System.Runtime.CompilerServices;
+#endif
+#if SPANS || NETCORE
 using System.Runtime.InteropServices;
 #endif
 
@@ -49,9 +51,9 @@ namespace SharedMemory
     /// <see cref="IntPtr"/>, a <see cref="UIntPtr"/>, a pointer, a generic structure, or a .NET structure other than
     /// <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/> and <see cref="Guid"/> keep the runtime's own
     /// layout, which is not portable across bitness or runtimes.
-    /// <para>The .NET 10 build copies with <c>System.Runtime.CompilerServices.Unsafe</c>, so it works in an app published with
-    /// Native AOT; see <see cref="FastStructure{T}"/> for what differs there. The other builds emit their copies with
-    /// System.Reflection.Emit.</para>
+    /// <para>The .NET 10 and .NET Standard builds copy with <c>System.Runtime.CompilerServices.Unsafe</c>, so they work in an app
+    /// published with Native AOT; see <see cref="FastStructure{T}"/> for what differs there. The .NET Framework builds emit their
+    /// copies with System.Reflection.Emit.</para>
     /// </remarks>
     public static class FastStructure
     {
@@ -238,7 +240,7 @@ namespace SharedMemory
 
             fixed (byte* p = &buffer[0])
             {
-#if NETCORE
+#if NET46Plus
                 Buffer.MemoryCopy(ptr, p + (index * elementSize), elementSize * count, elementSize * count);
 #else
                 UnsafeNativeMethods.CopyMemoryPtr(p + (index * elementSize), ptr, (uint)(elementSize * count));
@@ -298,7 +300,7 @@ namespace SharedMemory
             void* ptr = destination.ToPointer();
             fixed (byte* p = &buffer[0])
             {
-#if NETCORE
+#if NET46Plus
                 Buffer.MemoryCopy(p + (index * elementSize), ptr, elementSize * count, elementSize * count);
 #else
                 UnsafeNativeMethods.CopyMemoryPtr(ptr, p + (index * elementSize), (uint)(elementSize * count));
@@ -308,8 +310,8 @@ namespace SharedMemory
     }
 
     /// <summary>
-    /// Fast reading and writing of structures to/from memory: with <c>System.Runtime.CompilerServices.Unsafe</c> in the .NET 10 build,
-    /// and with emitted IL in the others.
+    /// Fast reading and writing of structures to/from memory: with <c>System.Runtime.CompilerServices.Unsafe</c> in the .NET 10 and
+    /// .NET Standard builds, and with emitted IL in the .NET Framework builds.
     /// <para>For a 32-byte structure with 1 million iterations:</para>
     /// <para>The <see cref="FastStructure{T}.PtrToStructure"/> method performs approx. 20x faster than
     /// <see cref="System.Runtime.InteropServices.Marshal.PtrToStructure(IntPtr, Type)"/> (8ms vs 160ms), and about 1.6x slower than the non-generic equivalent (8ms vs 5ms)</para>
@@ -323,9 +325,11 @@ namespace SharedMemory
     /// Structures holding an <see cref="IntPtr"/>, a <see cref="UIntPtr"/>, a pointer, a generic structure, or a .NET structure
     /// other than <see cref="DateTime"/>, <see cref="TimeSpan"/>, <see cref="decimal"/> and <see cref="Guid"/> keep the
     /// runtime's own layout.
-    /// <para>In a process without dynamic code, such as an app published with Native AOT, T's fields cannot be read and no copy
-    /// can be emitted, so T always keeps the running runtime's layout and is copied as a block of memory. In a 64-bit process
-    /// that is the layout above. A 32-bit process lays some structures out another way, so there every T is refused with a
+    /// <para>In a process without dynamic code, such as an app published with Native AOT, no copy can be emitted and T's layout is
+    /// not worked out, so T always keeps the running runtime's layout and is copied as a block of memory. In a 64-bit .NET
+    /// process that is the layout above; a runtime that is not .NET may lay a structure holding a <see cref="DateTime"/>, a
+    /// <see cref="decimal"/>, or a <see cref="bool"/> or <see cref="char"/> in an explicit layout another way, which is not
+    /// checked. A 32-bit process lays some structures out another way, so there every T is refused with a
     /// <see cref="PlatformNotSupportedException"/>.</para>
     /// </remarks>
     /// <typeparam name="T"></typeparam>
@@ -456,7 +460,7 @@ namespace SharedMemory
         }
 #endif
 
-#if !NET10_0_OR_GREATER
+#if !NETCORE
         private static DynamicMethod method;
         private static DynamicMethod methodLoad;
         private static DynamicMethod methodWrite;
@@ -480,12 +484,19 @@ namespace SharedMemory
         /// <exception cref="ArgumentException">Thrown if the type T is incompatible</exception>
         static FastStructure()
         {
-#if NET10_0_OR_GREATER
-            // Without dynamic code, as in an app published with Native AOT, T's fields cannot be read: the app keeps no record
-            // of them for reflection. So T keeps the layout this runtime gives it, copied as a block.
+#if NETCORE
+            // Without dynamic code no copy can be emitted, and an app published with Native AOT keeps no record of T's fields
+            // for reflection. So T's layout is not worked out: T keeps the layout this runtime gives it, copied as a block.
+#if NETCORE2_0
+            // .NET Standard 2.0 has neither of the runtime's two questions, so this build asks its own
+            if (!DynamicCode.IsSupported)
+            {
+                if (HoldsAReference())
+#else
             if (!RuntimeFeature.IsDynamicCodeSupported)
             {
                 if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+#endif
                     throw new ArgumentException(String.Format("Non-value types are not supported: structure {0} holds a reference", typeof(T).Name));
                 // A 64-bit process lays T out as shared memory holds it. A 32-bit one lays some structures out another way,
                 // such as most that hold a DateTime, and without T's fields there is no telling which.
@@ -525,6 +536,25 @@ namespace SharedMemory
             }
         }
 
+#if NETCORE2_0
+        /// <summary>
+        /// Whether T holds a reference, from a walk over its fields. The runtimes that take the .NET Standard 2.0 build and
+        /// cannot emit code keep a structure's fields for reflection, so the walk still finds one.
+        /// </summary>
+        private static bool HoldsAReference()
+        {
+            try
+            {
+                CheckTypeCompatibility(typeof(T));
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
+#endif
+
         /// <summary>
         /// Builds the field-by-field copies for T whether or not the running runtime needs them, for tests: the
         /// <see cref="PtrToStructureDelegate"/>, the <see cref="StructureToPtrDelegate"/>, and the array copies from and to
@@ -544,7 +574,7 @@ namespace SharedMemory
 
         private static int BuildSizeOf()
         {
-#if NET10_0_OR_GREATER
+#if NETCORE
             // Marshal.SizeOf still runs so that the types it refuses, such as generic structures, are refused as before.
             Marshal.SizeOf<T>();
             return Unsafe.SizeOf<T>();
@@ -569,7 +599,7 @@ namespace SharedMemory
         /// </summary>
         private static unsafe PinnedCopyDelegate BuildPinnedCopy(bool intoArray)
         {
-#if NET10_0_OR_GREATER
+#if NETCORE
             return intoArray ? new PinnedCopyDelegate(CopyBlockFromMemory) : new PinnedCopyDelegate(CopyBlockToMemory);
 #else
             DynamicMethod copy = new DynamicMethod((intoArray ? "CopyFromMemory<" : "CopyToMemory<") + typeof(T).FullName + ">",
@@ -581,7 +611,7 @@ namespace SharedMemory
             generator.Emit(OpCodes.Ldarg_1);
             generator.Emit(OpCodes.Ldelema, typeof(T));
             generator.Emit(OpCodes.Stloc_0);
-#if NETCORE
+#if NET46Plus
             // Buffer.MemoryCopy(source, destination, destinationSizeInBytes, sourceBytesToCopy)
             if (intoArray)
             {
@@ -621,7 +651,7 @@ namespace SharedMemory
 #endif
         }
 
-#if NET10_0_OR_GREATER
+#if NETCORE
         private static unsafe void CopyBlockFromMemory(T[] array, int index, void* memory, long byteCount)
         {
             fixed (byte* element = &Unsafe.As<T, byte>(ref array[index]))
@@ -656,7 +686,7 @@ namespace SharedMemory
 
         private unsafe static GetPtrDelegate BuildFunction()
         {
-#if NET10_0_OR_GREATER
+#if NETCORE
             return AddressOf;
 #else
             method = new DynamicMethod("GetStructurePtr<" + typeof(T).FullName + ">",
@@ -672,7 +702,7 @@ namespace SharedMemory
 
         private static unsafe PtrToStructureDelegate BuildLoadFromPointerFunction()
         {
-#if NET10_0_OR_GREATER
+#if NETCORE
             return Load;
 #else
             methodLoad = new DynamicMethod("PtrToStructure<" + typeof(T).FullName + ">",
@@ -689,7 +719,7 @@ namespace SharedMemory
 
         private static unsafe StructureToPtrDelegate BuildWriteToPointerFunction()
         {
-#if NET10_0_OR_GREATER
+#if NETCORE
             return Store;
 #else
             methodWrite = new DynamicMethod("StructureToPtr<" + typeof(T).FullName + ">",

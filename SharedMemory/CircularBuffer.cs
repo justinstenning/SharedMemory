@@ -122,7 +122,7 @@ namespace SharedMemory
         {
             get
             {
-#if NET10_0_OR_GREATER
+#if NETCORE
                 return Marshal.SizeOf<NodeHeader>();
 #else
                 return Marshal.SizeOf(typeof(NodeHeader));
@@ -137,7 +137,7 @@ namespace SharedMemory
         {
             get
             {
-#if NET10_0_OR_GREATER
+#if NETCORE
                 return Marshal.SizeOf<Node>();
 #else
                 return Marshal.SizeOf(typeof(Node));
@@ -566,7 +566,7 @@ namespace SharedMemory
                 _spinCount = spinCount;
             }
 
-#if NET10_0_OR_GREATER
+#if NETCORE
             // Asked of a delegate, which names the override it would call. A trimmed or Native AOT app keeps a delegate's
             // method, but not a subclass's methods for reflection to find by name.
             if (GetType() != typeof(CircularBuffer))
@@ -580,7 +580,7 @@ namespace SharedMemory
 #endif
         }
 
-#if NET10_0_OR_GREATER
+#if NETCORE
         private delegate Node* GetNodeDelegate(int timeout);
 #else
         // Whether this instance's type overrides CircularBuffer's protected method of that name, which takes a timeout
@@ -1126,7 +1126,7 @@ namespace SharedMemory
                 overrides = 1;
                 if (GetType() != typeof(CircularBuffer))
                 {
-#if NET10_0_OR_GREATER
+#if NETCORE
                     // Asked of a delegate, as the constructor asks for the reservations
                     NodeDelegate method = methodName == "PostNode" ? new NodeDelegate(PostNode) : new NodeDelegate(ReturnNode);
                     if (method.Method.DeclaringType != typeof(CircularBuffer))
@@ -1145,7 +1145,7 @@ namespace SharedMemory
             return overrides == 2;
         }
 
-#if NET10_0_OR_GREATER
+#if NETCORE
         private delegate void NodeDelegate(Node* node);
 #endif
 
@@ -2004,7 +2004,7 @@ namespace SharedMemory
             Enter();
             try
             {
-#if NET10_0_OR_GREATER
+#if NETCORE
                 return Marshal.PtrToStructure<NodeHeader>(new IntPtr(_nodeHeader));
 #else
                 return (NodeHeader)Marshal.PtrToStructure(new IntPtr(_nodeHeader), typeof(NodeHeader));
